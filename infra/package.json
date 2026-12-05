@@ -16,11 +16,11 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.8.1",
+    "@cloudflare/vitest-plugin": "^1.10.1",
     "@types/node": "^26.6.11",
     "typescript": "^7.0.2",
     "vitest": "^5.1.1",
-    "wrangler": "4.161.0"
+    "wrangler": "4.169.1"
   },
   "dependencies": {
     "@cloudflare/containers": "^0.3.7"
