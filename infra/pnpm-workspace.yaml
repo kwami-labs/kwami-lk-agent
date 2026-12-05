@@ -20,7 +20,9 @@ minimumReleaseAgeExclude:
 # Transitive pins that fail `pnpm audit` and have no parent release yet.
 # source-map-js <1.2.2 can stall the event loop (GHSA-68fv-2mgg-jv7q).
 # sharp <0.35.5 bundles a vulnerable librsvg (GHSA-wq5f-xc86-pv6w).
+# ws <8.23.0 (via miniflare) answers unbounded pings until memory runs out (GHSA-37g9-w4hg-h9qr).
 overrides:
   sharp: 0.35.5
   source-map-js: 1.2.2
   undici: ">=7.30.1"
+  ws: ^8.23.0
