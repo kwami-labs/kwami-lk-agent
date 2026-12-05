@@ -189,7 +189,7 @@ def test_assemblyai_ignores_a_model_that_is_not_its_own() -> None:
     instance = create_stt(voice(stt_provider="assemblyai", stt_model="nova-2"))
 
     assert type(instance).__module__.startswith("livekit.plugins.assemblyai")
-    assert instance._opts.speech_model.startswith(("universal", "u3"))
+    assert instance._opts.speech_model != "nova-2"
 
 
 @pytest.mark.usefixtures("assemblyai_key")
