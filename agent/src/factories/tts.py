@@ -244,6 +244,59 @@ def _create_openai_tts(config: KwamiVoiceConfig):
     )
 
 
+#: The speaking rates each engine takes; one left out has none to set (Gemini follows its
+#: direction, Rime has no rate we can send). The app's slider has the same table
+#: (kwami-app, src/lib/voiceCatalog.ts).
+SPEED_RANGES: dict[str, tuple[float, float]] = {
+    "openai": (0.25, 4.0),
+    "cartesia": (0.6, 2.0),
+    "elevenlabs": (0.8, 1.2),
+    "deepgram": (0.7, 1.5),
+    "google": (0.25, 2.0),
+}
+
+#: Deepgram refuses the whole request when it gets a rate for any other voice.
+_DEEPGRAM_SPEED_VOICE = re.compile(r"^aura-2-[a-z]+-(en|es)$")
+
+
+def voice_options(config: KwamiVoiceConfig) -> dict[str, Any]:
+    """`tts_speed` and `tts_tuning` as the options their engine takes, built and live.
+
+    Empty when the engine has no speaking rate. LiveKit's own voices, the default one
+    included, were built without it, so the slider moved and nothing changed.
+    """
+    provider = config.tts_provider.lower()
+    if provider not in SPEED_RANGES:
+        return {}
+    low, high = SPEED_RANGES[provider]
+    rate = min(max(float(config.tts_speed or 1.0), low), high)
+    tuning = config.tts_tuning.get(provider, {})
+    if provider == TTSProviders.GOOGLE:
+        return {"speaking_rate": rate}
+    if provider == TTSProviders.CARTESIA and (
+        is_livekit_voice(config.tts_voice)
+        or (not _has_cartesia_key(config) and _inference_available())
+    ):
+        return {"extra_kwargs": {"speed": rate, **tuning}}
+    if provider == TTSProviders.DEEPGRAM:
+        return {"speed": rate} if _DEEPGRAM_SPEED_VOICE.match(config.tts_voice or "") else {}
+    if provider == TTSProviders.ELEVENLABS:
+        if not elevenlabs_key(config, config.tts_voice):
+            return {}  # Served by LiveKit Inference, which takes none of it.
+        # The plugin takes the rate only with these two: ElevenLabs' own defaults.
+        settings = {"stability": 0.5, "similarity_boost": 0.75, **tuning, "speed": rate}
+        return {"voice_settings": elevenlabs.VoiceSettings(**settings)}
+    return {"speed": rate, **tuning}
+
+
+def _built_options(config: KwamiVoiceConfig) -> dict[str, Any]:
+    """`voice_options` at build time: nothing when nothing was set, so a voice keeps its own."""
+    untouched = float(config.tts_speed or 1.0) == 1.0 and not config.tts_tuning.get(
+        config.tts_provider.lower()
+    )
+    return {} if untouched else voice_options(config)
+
+
 def session_language(config: KwamiVoiceConfig) -> str:
     """The session's language as a bare code ("es-ES" -> "es"), or "" for multi."""
     language = (config.stt_language or "").split("-")[0].lower()
@@ -311,7 +364,13 @@ def _create_elevenlabs_tts(config: KwamiVoiceConfig):
     api_key = elevenlabs_key(config, voice_id)
     if api_key:
         logger.info("🔊 Using the ElevenLabs plugin: %s:%s", model, voice_id)
-        return elevenlabs.TTS(voice_id=voice_id, model=model, api_key=api_key, language=language)
+        return elevenlabs.TTS(
+            voice_id=voice_id,
+            model=model,
+            api_key=api_key,
+            language=language,
+            **_built_options(config),
+        )
 
     # Format: "elevenlabs/model:voice_id"
     model_string = f"elevenlabs/{model}"
@@ -382,6 +441,7 @@ def _create_cartesia_tts(config: KwamiVoiceConfig):
             model=f"cartesia/{model}",
             voice=voice,
             language=language or NOT_GIVEN,
+            **_built_options(config),
         )
 
     # The direct Cartesia plugin takes UUID voice IDs only.
@@ -397,7 +457,7 @@ def _create_cartesia_tts(config: KwamiVoiceConfig):
         **config.key_for("CARTESIA_API_KEY"),
         model=model,
         voice=voice,
-        speed=float(config.tts_speed or 1.0),
+        **_built_options(config),
         encoding="pcm_s16le",
         # The plugin's own default when there is no single language to pin.
         language=language or "en",
@@ -415,7 +475,9 @@ def _create_deepgram_tts(config: KwamiVoiceConfig):
     # An Aura 2 voice is a whole model id, and what the user picked last: the
     # family in `tts_model` ("aura-2") does not say which of them to speak with.
     if _DEEPGRAM_TTS_MODEL.match(voice):
-        return deepgram.TTS(model=voice, **config.key_for("DEEPGRAM_API_KEY"))
+        return deepgram.TTS(
+            model=voice, **_built_options(config), **config.key_for("DEEPGRAM_API_KEY")
+        )
 
     if voice not in DeepgramVoices.ALL:
         logger.warning(

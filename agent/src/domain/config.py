@@ -236,6 +236,10 @@ class KwamiVoiceConfig:
     # (`realtime_style`); here it goes to the TTS, not the LLM.
     tts_style: str = ""
 
+    # The provider's fine settings for the voice (`factories/voice_tuning.py`).
+    # Empty: the voice as its provider made it.
+    tts_tuning: dict[str, dict[str, Any]] = field(default_factory=dict)
+
     @property
     def active_style(self) -> str:
         """The voice direction of the pipeline in use."""

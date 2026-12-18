@@ -12,7 +12,9 @@ from ..domain import KwamiConfig, clone_config, integer, number, section, text
 from ..domain.charter import parse_charter
 from ..domain.pipelines import REALTIME_MODEL_PIPELINES
 from ..factories.fallback import primary_of
-from ..factories.tts import is_livekit_voice
+from ..factories.llm import temperature_for
+from ..factories.tts import elevenlabs_key, is_livekit_voice, voice_options
+from ..factories.voice_tuning import parse_tuning
 from ..memory import create_memory
 from ..tools.limits import enforce_tool_limit
 from ..utils.logging import get_logger
@@ -167,6 +169,7 @@ async def handle_full_config(
         tts_speed_in = number(tts_data, "speed")
         if tts_speed_in is not None:
             new_config.voice.tts_speed = tts_speed_in
+        new_config.voice.tts_tuning = parse_tuning(tts_data.get("tuning"))
 
         # LLM
         llm_data = section(voice_data, "llm")

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..domain import clone_config, number, text
 from ..domain.pipelines import HYBRID_PIPELINE, PIPELINES, REALTIME_PIPELINE, STANDARD_PIPELINE
+from ..factories.voice_tuning import parse_tuning
 from ..utils.logging import get_logger
 from ..utils.provider import strip_model_prefix
 
@@ -225,6 +226,11 @@ def apply_standard_fields(voice_config: Any, config: dict[str, Any]) -> set[str]
                     setattr(voice_config, field_name, value)
                     changed.add(field_name)
                 break
+    if "tts_tuning" in config:
+        tuning = parse_tuning(config["tts_tuning"])
+        if tuning != voice_config.tts_tuning:
+            voice_config.tts_tuning = tuning
+            changed.add("tts_tuning")
     return changed
 
 
