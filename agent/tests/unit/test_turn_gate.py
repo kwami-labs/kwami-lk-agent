@@ -18,7 +18,7 @@ from src.domain import KwamiConfig
 from src.domain.pipelines import REALTIME_PIPELINE
 from src.factories.stt import DEFAULT_KEYTERMS, _deepgram_keyterms
 from src.handlers.listening import parse_listening
-from src.runtime.turn_gate import OPEN_TURN_SECONDS, TurnGate, sounds_unfinished
+from src.runtime.turn_gate import OPEN_TURN_SECONDS, TurnGate, is_noise, sounds_unfinished
 
 
 class TestWhatSoundsUnfinished:
@@ -421,3 +421,20 @@ class TestAQuickAnswer:
         change(bridge, task)
         await bridge._say_still_working(task)
         session.generate_reply.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "noise"),
+    [
+        ("Ehm...", True),
+        ("mm", True),
+        ("x", True),
+        ("...", True),
+        ("y", False),
+        ("sí", False),
+        ("7", False),
+        ("ehm, abre el calendario", False),
+    ],
+)
+def test_a_sound_is_not_a_turn(text: str, noise: bool) -> None:
+    assert is_noise(text) is noise

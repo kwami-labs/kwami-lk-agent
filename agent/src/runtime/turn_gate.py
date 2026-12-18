@@ -30,6 +30,20 @@ HOLD_SECONDS = 1.5
 #: After this long without a turn committing, a transcript no longer means one is open.
 OPEN_TURN_SECONDS = 6.0
 
+#: Sounds, not words: a turn made only of them is not somebody talking.
+_NOISES = frozenset({"eh", "em", "ehm", "mm", "mmm", "hm", "hmm", "ah", "uh", "um"})
+_WORD = re.compile(r"[^\W\d_]+")
+
+
+def is_noise(text: str) -> bool:
+    """A cough, a hesitation or a lone letter the ear wrote down: nothing to answer."""
+    words = _WORD.findall(text.lower())
+    if not words:
+        return not any(c.isalnum() for c in text)
+    # A single "y", "o", "a" or "e" is a word in Spanish.
+    return all(w in _NOISES or (len(w) == 1 and w not in "yoae") for w in words)
+
+
 #: Nobody ends a thought on these. Words that can close a sentence stay out ("más",
 #: "bueno", "es"): waiting on them would slow the answers that are complete.
 _OPEN_WORDS = frozenset(

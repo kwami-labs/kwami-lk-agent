@@ -35,7 +35,8 @@ from .domain.tool_gating import (
 from .memory import KwamiMemory
 from .memory.gate import stated_name
 from .runtime.container import room_from_context
-from .runtime.turn_gate import TurnGate, sounds_unfinished
+from .runtime.stt_gate import SttGate
+from .runtime.turn_gate import TurnGate, is_noise, sounds_unfinished
 from .settings import get_settings
 from .tools import (
     AgentToolsMixin,
@@ -504,6 +505,20 @@ class KwamiAgent(
             self._last_memory_context = context
         except Exception:
             logger.exception("Failed to inject memory context")
+
+    def stt_node(self, audio: Any, model_settings: Any) -> Any:
+        """The default ear, sent only the audio around speech (runtime/stt_gate.py).
+
+        With the "stt" turn detector the service ends the turn itself, from the silence it
+        hears: without it the turn would never end, so there the gate stays open.
+        """
+        gate = SttGate(
+            lambda: (
+                self.session.user_state == "speaking"
+                or self.kwami_config.voice.turn_detector == "stt"
+            )
+        )
+        return Agent.default.stt_node(self, gate.filter(audio), model_settings)
 
     async def on_enter(self) -> None:
         """Called when the agent joins the room.
