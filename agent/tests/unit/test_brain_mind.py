@@ -1037,6 +1037,18 @@ async def test_a_chat_provider_that_refuses_says_so(
     assert not answer.ok and answer.rate_limited is limited
 
 
+@pytest.mark.parametrize(("error", "status"), [("RateLimitError", 429), ("APIStatusError", 402)])
+async def test_a_chat_provider_with_no_money_says_so(
+    fake_openai: type[FakeOpenAI], error: str, status: int
+) -> None:
+    import openai
+
+    response = httpx.Response(status, request=httpx.Request("POST", "https://x.test"))
+    fake_openai.error = getattr(openai, error)("insufficient_quota", response=response, body=None)
+    answer = await run_compatible("mistral", "k", "l", "m", BrainRequest("T", "S"))
+    assert answer.out_of_credit and "Mistral no tiene saldo" in answer.text
+
+
 async def test_a_chat_provider_that_breaks_says_so(fake_openai: type[FakeOpenAI]) -> None:
     import openai
 

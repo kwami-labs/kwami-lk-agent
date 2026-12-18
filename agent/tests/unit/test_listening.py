@@ -365,6 +365,17 @@ async def test_vocabulary_is_not_sent_to_an_ear_that_takes_none() -> None:
     assert not agent.stt._opts.keyterm
 
 
+async def test_vocabulary_leaves_another_engine_alone() -> None:
+    agent = RecordingAgent()
+    agent.stt = object()
+    voice = agent.kwami_config.voice
+
+    changed = apply_listening(voice, {"stt_keyterms": ["Nexow"]})
+    apply_to_session(real_session(), agent, voice, changed)
+
+    assert voice.stt_keyterms == ["Nexow"]
+
+
 async def test_a_full_config_keeps_what_the_session_listens_with() -> None:
     """A kwami switch resends `config` without the panel; the panel's values,
     already live in the session, must not silently revert in the config."""

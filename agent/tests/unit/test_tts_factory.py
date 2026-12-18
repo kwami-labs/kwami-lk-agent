@@ -554,6 +554,12 @@ def test_the_fallback_rewrites_the_configured_provider(caplog) -> None:
     assert "recorded as openai" in caplog.text
 
 
+def test_the_fallback_is_recorded_as_the_voice_that_really_speaks() -> None:
+    config = voice_config(tts_provider="nonesuch")
+    create_tts(config)
+    assert config.tts_provider == TTSProviders.CARTESIA
+
+
 def test_a_failing_provider_falls_back_and_is_recorded(
     monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:

@@ -17,6 +17,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from livekit.plugins import deepgram
 
 from src.agent import KwamiAgent
 from src.domain import KwamiConfig
@@ -840,3 +841,33 @@ async def test_fine_settings_reach_the_running_voice() -> None:
 
     assert tts.updates == [{"extra_kwargs": {"speed": 1.0, "emotion": "calm"}}], "once"
     assert agent.kwami_config.voice.tts_tuning == calm
+
+
+async def test_a_key_changed_with_no_brain_is_nothing_to_do(monkeypatch, caplog) -> None:
+    agent = KwamiAgent()
+    monkeypatch.setattr(agent, "_bridge", lambda: None)
+    message = {"type": "config_update", "updateType": "provider_keys", "config": {}}
+    await handle_config_update(FakeSession(), state_with(agent), message, None, None)  # type: ignore[arg-type]
+    assert "Error updating" not in caplog.text
+
+
+async def test_a_new_engine_is_built_at_the_speed_sent_with_it(captured, create_agent_fn) -> None:
+    message = {
+        "type": "config_update",
+        "updateType": "voice",
+        "config": {"tts_provider": "deepgram", "tts_speed": 1.3},
+    }
+    await handle_config_update(
+        FakeSession(), state_with(KwamiAgent()), message, None, create_agent_fn
+    )
+    voice = captured["config"].voice
+    assert (voice.tts_provider, voice.tts_speed) == ("deepgram", 1.3)
+
+
+async def test_a_new_deepgram_voice_is_sent_as_its_model() -> None:
+    tts = deepgram.TTS(api_key="test", model="aura-2-thalia-en")
+    agent = FakeAgent(tts=tts)
+    agent.kwami_config.voice.tts_provider = "deepgram"
+    await _update_tts_options(agent, {"tts_voice": "aura-2-celeste-es"}, "aura-2-celeste-es", False)
+    assert tts._opts.model == "aura-2-celeste-es"
+    assert agent.kwami_config.voice.tts_voice == "aura-2-celeste-es"
