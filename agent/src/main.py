@@ -366,6 +366,8 @@ async def _run_session(ctx: JobContext) -> None:
             message = item if isinstance(item, dict) else await read_streamed_message(item)
             if message is not None:
                 route(message)
+        # Here and not when the task is done: a message between the two was left unread.
+        reading.clear()
 
     def handle_data(data: rtc.DataPacket) -> None:
         message = decode_data_message(data.data)
@@ -381,7 +383,6 @@ async def _run_session(ctx: JobContext) -> None:
         if not reading:
             task = asyncio.ensure_future(drain_inbox())
             reading.add(task)
-            task.add_done_callback(reading.discard)
 
     ctx.room.on("data_received", handle_data)
     ctx.room.register_text_stream_handler(DATA_STREAM_TOPIC, handle_stream)
