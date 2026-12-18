@@ -446,7 +446,7 @@ async def test_a_failed_gemini_search_is_redone_on_tavily(tmp_path: Path) -> Non
     await _finish(bridge)
     assert task.status == "done"
     # A lookup's writer is the cheapest Claude: Haiku.
-    assert task.models == ["Gemini 3.5 Flash", "Claude Haiku 5.5 + Tavily"]
+    assert task.models == ["Gemini 3.6 Flash", "Claude Haiku 5.5 + Tavily"]
     assert task.result == "respuesta de claude-haiku"
 
 
@@ -458,7 +458,7 @@ async def test_when_tavily_fails_too_the_normal_fallback_goes_on(tmp_path: Path)
     bridge._tavily_key = "tv"
     task = _run(bridge, kind="research", difficulty="simple")
     await _finish(bridge)
-    assert task.models == ["Gemini 3.5 Flash", "Claude Haiku 5.5 + Tavily", "Claude Sonnet 5.5"]
+    assert task.models == ["Gemini 3.6 Flash", "Claude Haiku 5.5 + Tavily", "Claude Sonnet 5.5"]
     assert task.result == "respuesta de claude-sonnet"
     assert task.cost_usd == pytest.approx(0.012)
 
@@ -470,7 +470,7 @@ async def test_without_a_writer_for_tavily_gemini_fails_alone(tmp_path: Path) ->
     bridge._tavily_key = "tv"
     task = _run(bridge, kind="research", difficulty="simple")
     await _finish(bridge)
-    assert task.status == "failed" and task.models == ["Gemini 3.5 Flash"]
+    assert task.status == "failed" and task.models == ["Gemini 3.6 Flash"]
 
 
 def _out_of_quota(model_id: str) -> BrainAnswer:
@@ -488,7 +488,7 @@ async def test_a_model_out_of_quota_is_not_tried_again_for_a_while(tmp_path: Pat
     second = _run(bridge, kind="research", difficulty="simple")
     await _finish(bridge)
 
-    assert first.models == ["Gemini 3.5 Flash", "Claude Haiku 5.5 + Tavily"]
+    assert first.models == ["Gemini 3.6 Flash", "Claude Haiku 5.5 + Tavily"]
     # Straight to the cheap rescue, Gemini left alone.
     assert second.models == ["Claude Haiku 5.5 + Tavily"]
     assert second.status == "done"
@@ -517,7 +517,7 @@ async def test_a_resting_model_is_skipped_for_tasks_without_a_search(tmp_path: P
     await _finish(bridge)
     task = _run(bridge, kind="research", difficulty="simple")
     await _finish(bridge)
-    assert "Gemini 3.5 Flash" not in task.models
+    assert "Gemini 3.6 Flash" not in task.models
     assert task.status == "done"
 
 
@@ -561,7 +561,7 @@ async def test_planning_needs_a_claude_planner(tmp_path: Path, monkeypatch) -> N
     bridge.config.models = [m for m in bridge.config.models if m.provider == "google"]
     task = _run(bridge, kind="analysis")
     await _finish(bridge)
-    assert task.models == ["Gemini 3.5 Flash"]
+    assert task.models == ["Gemini 3.6 Flash"]
 
 
 async def test_a_failed_plan_runs_the_task_whole(tmp_path: Path, monkeypatch) -> None:
@@ -575,7 +575,7 @@ async def test_a_failed_plan_runs_the_task_whole(tmp_path: Path, monkeypatch) ->
 @pytest.mark.parametrize(
     ("kind", "web", "planned_kind", "model"),
     [
-        ("analysis", True, "research", "Gemini 3.5 Flash"),
+        ("analysis", True, "research", "Gemini 3.6 Flash"),
         ("research", False, "analysis", "Claude Haiku 5.5"),
     ],
 )
@@ -885,7 +885,7 @@ async def test_a_failed_rescue_of_a_resting_model_goes_on_with_the_fallback(
     await _finish(bridge)
 
     assert task.models[0] == "Claude Haiku 5.5 + Tavily"
-    assert "Gemini 3.5 Flash" not in task.models
+    assert "Gemini 3.6 Flash" not in task.models
     assert task.status == "done"
 
 
@@ -1433,7 +1433,7 @@ async def test_when_a_provider_is_down_the_fallback_goes_to_another(tmp_path: Pa
     bridge = _bridge(tmp_path, {"claude-sonnet": _provider_down("claude-sonnet")})
     task = _run(bridge, kind="writing", difficulty="normal")
     await _finish(bridge)
-    assert task.models == ["Claude Sonnet 5.5", "Gemini 3.5 Flash"]
+    assert task.models == ["Claude Sonnet 5.5", "Gemini 3.6 Flash"]
     assert task.status == "done" and task.result == "respuesta de gemini-flash"
 
 

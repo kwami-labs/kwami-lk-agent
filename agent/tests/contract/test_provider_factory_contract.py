@@ -16,6 +16,7 @@ from livekit.plugins import openai
 from src.constants import LLMProviders
 from src.domain import KwamiVoiceConfig
 from src.factories.llm import create_llm
+from src.factories.tts import create_tts, voice_options
 
 
 @pytest.mark.parametrize("provider", sorted(LLMProviders.ALL))
@@ -86,9 +87,9 @@ def test_silent_provider_substitution_is_logged(
 
 
 def test_openai_llm_accepts_the_max_tokens_kwarg_the_factory_passes() -> None:
-    """Pins the kwarg name the token limit actually rides on.
+    """Pins the kwarg name the token limit actually rides on (Anthropic's own is `max_tokens`).
 
-    The factory passes `max_tokens=`; 1.3.12 takes `max_completion_tokens`, so
+    The factory passed `max_tokens=`; 1.3.12 takes `max_completion_tokens`, so
     the `except TypeError` fallback fires on every single call and the whole
     `maxTokens` config option silently does nothing.
     """
@@ -97,7 +98,7 @@ def test_openai_llm_accepts_the_max_tokens_kwarg_the_factory_passes() -> None:
 
     import src.factories.llm as llm_factory
 
-    source = inspect.getsource(llm_factory)
+    source = inspect.getsource(llm_factory._openai_llm)
     assert "max_completion_tokens" in source, (
         "the LLM factory still passes `max_tokens=`, which openai.LLM rejects; "
         "the TypeError fallback silently drops the configured token limit"
@@ -119,15 +120,57 @@ def test_llm_max_tokens_reaches_the_client(fake_key) -> None:
     )
 
 
-def test_openai_temperature_override_matches_model_prefixes_not_substrings() -> None:
+def test_the_token_limit_reaches_claude_and_the_gemini_that_does_not_think(fake_key) -> None:
+    """Both were built without it: the panel's slider moved and nothing changed."""
+    fake_key("ANTHROPIC_API_KEY", "GOOGLE_API_KEY")
+
+    claude = create_llm(
+        KwamiVoiceConfig(llm_provider="anthropic", llm_model="claude-haiku-5-5", llm_max_tokens=512)
+    )
+    gemini = create_llm(
+        KwamiVoiceConfig(llm_provider="google", llm_model="gemini-3.6-flash", llm_max_tokens=512)
+    )
+
+    assert claude._opts.max_tokens == 512
+    assert gemini._opts.max_output_tokens == 512
+
+
+@pytest.mark.parametrize(
+    ("provider", "voice", "option"),
+    [
+        ("elevenlabs", "JBFqnCBsd6RMkjVDRZzb", "voice_settings"),
+        ("cartesia", "v_ZMPWZvfoRpsC", "extra_kwargs"),
+        ("cartesia", "13ff5deb-2591-42ad-a356-63a04e524411", "speed"),
+        ("deepgram", "aura-2-thalia-en", "speed"),
+        ("openai", "nova", "speed"),
+    ],
+)
+def test_every_engine_takes_its_speed_when_built_and_live(
+    provider: str, voice: str, option: str, fake_key
+) -> None:
+    """The option each plugin really has: one it does not take is dropped in silence."""
+    fake_key("ELEVEN_API_KEY", "CARTESIA_API_KEY", "DEEPGRAM_API_KEY", "OPENAI_API_KEY")
+    fake_key("LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
+    config = KwamiVoiceConfig(tts_provider=provider, tts_model="", tts_voice=voice, tts_speed=1.1)
+
+    options = voice_options(config)
+    built = create_tts(config)
+
+    assert set(options) == {option}
+    assert option in inspect.signature(built.update_options).parameters
+    built.update_options(**options)
+    assert "1.1" in str(getattr(built, "_opts", None) or vars(built))
+
+
+def testtemperature_for_override_matches_model_prefixes_not_substrings() -> None:
     """`in` matching forces temperature=1.0 on any model containing 'o1-'."""
-    from src.factories.llm import _openai_temperature
+    from src.factories.llm import temperature_for
 
     config = KwamiVoiceConfig(llm_temperature=0.2)
     # A fixed-temperature model must be forced to 1.0 ...
-    assert _openai_temperature(config, "o1-preview") == 1.0
+    assert temperature_for(config, "o1-preview") == 1.0
     # ... but an unrelated model that merely contains the substring must not be.
-    assert _openai_temperature(config, "llama-o1-8b") == 0.2
+    assert temperature_for(config, "llama-o1-8b") == 0.2
 
 
 def test_mistral_reads_its_own_api_key(monkeypatch: pytest.MonkeyPatch) -> None:

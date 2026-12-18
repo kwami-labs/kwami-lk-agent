@@ -16,7 +16,7 @@ import pytest
 from src.domain import KwamiVoiceConfig
 from src.factories import llm as llm_module
 from src.factories import realtime as realtime_module
-from src.factories.llm import _openai_temperature, create_llm
+from src.factories.llm import create_llm, temperature_for
 from src.factories.realtime import (
     DEFAULT_OPENAI_REALTIME_MODEL,
     create_realtime_model,
@@ -36,27 +36,27 @@ def keys(fake_key):
 
 
 # =============================================================================
-# _openai_temperature
+# temperature_for
 # =============================================================================
 
 
 def test_a_fixed_temperature_model_is_forced_to_one() -> None:
     """These models reject any temperature but the default with a 400."""
-    assert _openai_temperature(voice(llm_temperature=0.2), "o1-preview") == 1.0
+    assert temperature_for(voice(llm_temperature=0.2), "o1-preview") == 1.0
 
 
 def test_matching_is_by_prefix_not_substring() -> None:
     """The bug this replaced: `"o1-" in model` forced temperature 1.0 on any
     model whose name merely contained it, such as llama-o1-8b."""
-    assert _openai_temperature(voice(llm_temperature=0.2), "llama-o1-8b") == 0.2
+    assert temperature_for(voice(llm_temperature=0.2), "llama-o1-8b") == 0.2
 
 
 def test_an_ordinary_model_keeps_its_temperature() -> None:
-    assert _openai_temperature(voice(llm_temperature=0.3), "gpt-4o-mini") == 0.3
+    assert temperature_for(voice(llm_temperature=0.3), "gpt-4o-mini") == 0.3
 
 
 def test_no_model_keeps_the_configured_temperature() -> None:
-    assert _openai_temperature(voice(llm_temperature=0.4), "") == 0.4
+    assert temperature_for(voice(llm_temperature=0.4), "") == 0.4
 
 
 # =============================================================================
@@ -216,7 +216,15 @@ class StrictLLMPlugin:
         self.calls: list[dict] = []
 
     def LLM(self, *, model: str, **kwargs: float):  # noqa: N802
-        assert set(kwargs) <= {"temperature", "_strict_tool_schema", "caching"}, kwargs
+        allowed = {
+            "temperature",
+            "_strict_tool_schema",
+            "caching",
+            "max_tokens",
+            "max_output_tokens",
+            "thinking_config",
+        }
+        assert set(kwargs) <= allowed, kwargs
         self.calls.append({"model": model, **kwargs})
         return f"llm:{model}"
 
@@ -224,9 +232,21 @@ class StrictLLMPlugin:
 @pytest.mark.parametrize(
     ("provider", "default_model", "sent"),
     [
-        ("google", "gemini-2.0-flash", {"temperature": 0.25}),
+        (
+            "google",
+            "gemini-3.5-flash-lite",
+            {
+                "temperature": 0.25,
+                "thinking_config": {"thinking_level": "minimal"},
+                "max_output_tokens": 1024,
+            },
+        ),
         # Claude 5 answers 400 to any temperature, so none is sent.
-        ("anthropic", "claude-haiku-5-5", {"_strict_tool_schema": False, "caching": "ephemeral"}),
+        (
+            "anthropic",
+            "claude-haiku-5-5",
+            {"_strict_tool_schema": False, "caching": "ephemeral", "max_tokens": 1024},
+        ),
         ("groq", "openai/gpt-oss-120b", {"temperature": 0.25}),
     ],
 )
@@ -245,9 +265,7 @@ def test_an_installed_plugin_receives_the_model_and_temperature(
 @pytest.mark.parametrize(
     ("model", "takes_temperature"),
     [
-        ("claude-3-5-sonnet-latest", True),
-        ("claude-sonnet-4-20250514", True),
-        ("claude-opus-4-1-20250805", True),
+        ("claude-opus-4-6", True),
         ("claude-sonnet-4-6", True),
         ("claude-haiku-4-5-20251001", True),
         ("claude-opus-4-7", False),
@@ -293,6 +311,7 @@ class StrictGoogleRealtime:
     def __init__(self) -> None:
         self.calls: list[dict] = []
         self.input_configs: list[Any] = []
+        self.windows: list[Any] = []
         self.beta = self
 
     @property
@@ -300,10 +319,17 @@ class StrictGoogleRealtime:
         return self
 
     def RealtimeModel(  # noqa: N802
-        self, *, model: str, voice: str, temperature: float, realtime_input_config: Any
+        self,
+        *,
+        model: str,
+        voice: str,
+        temperature: float,
+        realtime_input_config: Any,
+        context_window_compression: Any,
     ):
         self.calls.append({"model": model, "voice": voice, "temperature": temperature})
         self.input_configs.append(realtime_input_config)
+        self.windows.append(context_window_compression)
         return f"realtime:{model}"
 
 
@@ -439,7 +465,7 @@ def test_a_saved_model_openai_withdrew_is_replaced(monkeypatch):
 
     llm_factory._build(object(), "openai", "gpt-5.1-chat-latest")
 
-    assert built["model"] == "gpt-4.1-mini"
+    assert built["model"] == "gpt-6-luna"
 
 
 # =============================================================================

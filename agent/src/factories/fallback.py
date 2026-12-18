@@ -50,17 +50,17 @@ from .tts import session_language
 
 logger = get_logger("fallback")
 
-#: (provider, model, voice) per stage, fastest first. LLM: gpt-4.1-mini 0.74 s
-#: and Claude Haiku 0.75 s to the first token, both solid with ~120 tools; Groq
-#: is faster (0.3 s) but kept last, its models are weaker at tool choice.
+#: (provider, model) per stage, fastest first. LLM, measured 2026-12-15 with ~110 tools
+#: and a long conversation (time to the first word): Gemini 2.5 Flash through LiveKit
+#: Inference 0.40 s, OpenAI's gpt-6-luna 1.3 s, Claude Haiku 0.5-3 s, Groq last (its
+#: models are weaker at tool choice). Gemini on Inference needs only the LiveKit
+#: project's credentials, which a cloud worker always has, so it is also the brain of a
+#: session with every provider key spent or none set. Billed to the LiveKit project.
 LLM_BACKUPS: tuple[tuple[str, str], ...] = (
-    ("openai", "gpt-4.1-mini"),
+    ("inference", "google/gemini-2.5-flash"),
+    ("openai", "gpt-6-luna"),
     ("anthropic", "claude-haiku-5-5"),
     ("groq", "openai/gpt-oss-120b"),
-    # Last resort: LiveKit Inference needs only the LiveKit project's credentials,
-    # which a cloud worker always has, so a session with every provider key spent
-    # (or none configured) still has a brain. Billed to the LiveKit project.
-    ("inference", "openai/gpt-4.1-mini"),
 )
 
 #: The last resort for the ears and the voice, for the same reason: LiveKit
@@ -207,22 +207,13 @@ def inference_tts_backup(config: KwamiVoiceConfig) -> Any:
     )
 
 
-#: Gemini through LiveKit Inference: the same family, billed to the LiveKit
-#: project, so a spent free-tier Google quota does not silence it. First
-#: backup when the voice thinks with Gemini (0.69 s to the first token).
-GEMINI_VIA_INFERENCE = ("inference", "google/gemini-2.5-flash")
-
-
 def with_llm_fallback(primary: Any, config: KwamiVoiceConfig, create_llm: Callable) -> Any:
     provider = (config.llm_provider or "").lower()
 
     def build(p: str, m: str) -> Any:
         return create_llm(replace(config, llm_provider=p, llm_model=m))
 
-    backups = LLM_BACKUPS
-    if provider == "google":
-        backups = (GEMINI_VIA_INFERENCE, *LLM_BACKUPS)
-    members = _chain("llm", primary, provider, backups, LLM_REQUIREMENTS, build)
+    members = _chain("llm", primary, provider, LLM_BACKUPS, LLM_REQUIREMENTS, build)
     if len(members) == 1:
         return primary
     # sticky: once on a backup, stay there for the session rather than

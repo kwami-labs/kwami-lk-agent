@@ -64,7 +64,7 @@ EFFORT_BY_DIFFICULTY = {"simple": "low", "normal": "medium", "hard": "high"}
 #: Gemini 3 thinks at its highest level unless told otherwise, also for a lookup.
 THINKING_LEVEL_BY_DIFFICULTY = {"simple": "LOW", "normal": "MEDIUM", "hard": "HIGH"}
 #: OpenAI's reasoning models, which take `reasoning.effort`; the others refuse it.
-_OPENAI_REASONING = ("gpt-5", "o1", "o3", "o4")
+_OPENAI_REASONING = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
 
 def gemini_thinking(model: str, difficulty: str) -> Any:

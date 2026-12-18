@@ -16,6 +16,7 @@ from livekit.plugins import openai
 
 from ..constants import resolve_realtime_voice
 from ..domain import KwamiVoiceConfig
+from ..domain.models import current_model
 from ..domain.pipelines import HYBRID_PIPELINE
 from ..settings import get_settings
 from ..utils.logging import get_logger
@@ -39,7 +40,7 @@ google = optional_plugin("google")
 
 logger = get_logger("factories")
 
-DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime"
+DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime-2.1"
 DEFAULT_OPENAI_REALTIME_VOICE = "marin"
 DEFAULT_GOOGLE_REALTIME_MODEL = "gemini-3.8-live"
 DEFAULT_GOOGLE_REALTIME_VOICE = "Charon"
@@ -176,7 +177,7 @@ def create_realtime_model(config: KwamiVoiceConfig):
     that get here.
     """
     provider = (config.realtime_provider or "openai").lower()
-    model = strip_model_prefix(config.realtime_model or "", provider)
+    model = current_model(provider, strip_model_prefix(config.realtime_model or "", provider))
     text_only = config.pipeline_type == HYBRID_PIPELINE
 
     try:

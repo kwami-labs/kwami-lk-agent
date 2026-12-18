@@ -14,6 +14,7 @@ from livekit.agents import inference
 from livekit.plugins import openai
 
 from ..domain import KwamiVoiceConfig
+from ..domain.models import current_model
 from ..settings import get_settings
 from ..utils.logging import get_logger
 from ..utils.provider import strip_model_prefix
@@ -31,11 +32,7 @@ groq = optional_plugin("groq")
 # OpenAI models that only accept the default temperature; others support 0..2.
 _OPENAI_TEMPERATURE_FIXED_MODELS = ("gpt-5.1", "o1-", "o3-")
 
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-#: Models OpenAI has withdrawn that kwamis still have saved. Each answers 404, so the
-#: voice lost its first turn to the failover on every call (seen in production,
-#: 2026-11-02). The replacement is one production was answering on that day.
-RETIRED_OPENAI_MODELS = {"gpt-5.1-chat-latest": "gpt-4.1-mini"}
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 #: The provider name for models served by LiveKit Inference ("google/...").
 INFERENCE_PROVIDER = "inference"
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5"
@@ -113,18 +110,20 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
         # does not apply (measured 0.69 s to the first token, 2026-10-20).
         if not model or "/" not in model:
             return None
-        return inference.LLM(model=model, extra_kwargs={"temperature": config.llm_temperature})
+        return inference.LLM(model=model, extra_kwargs={"temperature": _safe_temperature(config)})
+
+    replacement = current_model(provider, model)
+    if replacement != model:
+        logger.warning("%s withdrew %s; using %s instead", provider, model, replacement)
+        model = replacement
 
     if provider == "openai":
-        replacement = RETIRED_OPENAI_MODELS.get(model)
-        if replacement:
-            logger.warning("OpenAI withdrew %s; using %s instead", model, replacement)
-        return _openai_llm(config, replacement or model or DEFAULT_OPENAI_MODEL)
+        return _openai_llm(config, model or DEFAULT_OPENAI_MODEL)
 
     if provider == "google":
         if google is None:
             return None
-        model = model or "gemini-2.0-flash"
+        model = model or "gemini-3.5-flash-lite"
         # The voice LLM talks and delegates (brain/); deep reasoning is the
         # brain's job. Gemini 3 thinks by default, which measured 7.3 s for a
         # one-sentence spoken reply (2026-10-09), so it is turned down to the
@@ -183,8 +182,8 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
 
     if provider == "deepseek":
         return openai.LLM.with_deepseek(
-            model=model or "deepseek-chat",
-            temperature=config.llm_temperature,
+            model=model or "deepseek-flash",
+            temperature=_safe_temperature(config),
             **config.key_for("DEEPSEEK_API_KEY"),
         )
 

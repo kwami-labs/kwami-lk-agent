@@ -57,7 +57,7 @@ def test_realtime_models_are_recognised(provider: str, model: str) -> None:
 @pytest.mark.parametrize(
     ("provider", "model"),
     [
-        ("google", "gemini-3.5-flash"),
+        ("google", "gemini-3.6-flash"),
         ("openai", "gpt-4.1-mini"),
         ("anthropic", "claude-haiku-5-5"),
         ("google", ""),
@@ -77,7 +77,7 @@ def _voice(**changes: Any) -> Any:
 
 def test_without_other_keys_the_llm_is_left_alone(env_setting) -> None:
     env_setting("GOOGLE_API_KEY", "test-key-not-real")
-    voice = _voice(llm_provider="google", llm_model="gemini-3.5-flash")
+    voice = _voice(llm_provider="google", llm_model="gemini-3.6-flash")
     primary = create_llm(voice)
 
     assert with_llm_fallback(primary, voice, create_llm) is primary
@@ -87,7 +87,7 @@ def test_the_llm_falls_back_to_the_providers_with_a_key(env_setting) -> None:
     """A spent Gemini quota moves the turn to OpenAI, then Claude."""
     for name in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
         env_setting(name, "test-key-not-real")
-    voice = _voice(llm_provider="google", llm_model="gemini-3.5-flash")
+    voice = _voice(llm_provider="google", llm_model="gemini-3.6-flash")
     primary = create_llm(voice)
 
     chain = with_llm_fallback(primary, voice, create_llm)
@@ -428,7 +428,7 @@ def test_gemini_backs_itself_up_through_livekit_inference(env_setting) -> None:
     """A spent free-tier Google quota does not apply to Inference, billed by LiveKit."""
     for name in ("GOOGLE_API_KEY", "OPENAI_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
         env_setting(name, "test-key-not-real")
-    voice = _voice(llm_provider="google", llm_model="gemini-3.5-flash")
+    voice = _voice(llm_provider="google", llm_model="gemini-3.6-flash")
 
     chain = with_llm_fallback(create_llm(voice), voice, create_llm)
 
@@ -437,17 +437,17 @@ def test_gemini_backs_itself_up_through_livekit_inference(env_setting) -> None:
     assert backup.model == "google/gemini-2.5-flash"
 
 
-def test_inference_backs_up_other_providers_only_last(env_setting) -> None:
-    """Gemini gets Gemini-on-Inference first; anyone else gets Inference after every keyed backup."""
+def test_gemini_on_inference_is_the_first_backup(env_setting) -> None:
+    """The fastest first word, and it needs no provider key."""
     for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
         env_setting(name, "test-key-not-real")
-    voice = _voice(llm_provider="openai", llm_model="gpt-4.1-mini")
+    voice = _voice(llm_provider="openai", llm_model="gpt-6-luna")
 
     chain = with_llm_fallback(create_llm(voice), voice, create_llm)
 
     modules = [type(m).__module__ for m in chain._llm_instances]
-    assert ["inference" in m for m in modules] == [False, False, True]
-    assert chain._llm_instances[-1].model == "openai/gpt-4.1-mini"
+    assert ["inference" in m for m in modules] == [False, True, False]
+    assert chain._llm_instances[1].model == "google/gemini-2.5-flash"
 
 
 def test_with_only_livekit_credentials_every_stage_still_has_a_backup(env_setting) -> None:
