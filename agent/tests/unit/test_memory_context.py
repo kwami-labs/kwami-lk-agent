@@ -449,6 +449,8 @@ async def test_facts_can_be_switched_off() -> None:
 
     assert context.facts == []
     assert client.graph.calls == []
+    # Zep's own block is made of facts too, so it is not asked for either.
+    assert client.thread.context_calls == []
 
 
 async def test_a_graph_failure_leaves_facts_empty(caplog) -> None:

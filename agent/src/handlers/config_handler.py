@@ -1008,6 +1008,7 @@ async def update_memory(
 ) -> None:
     """Update memory retrieval settings on the running agent."""
     memory_cfg = agent.kwami_config.memory
+    before = replace(memory_cfg)
     updated = False
 
     if "maxContextMessages" in config:
@@ -1040,6 +1041,10 @@ async def update_memory(
         memory_cfg.include_facts,
         memory_cfg.min_fact_relevance,
     )
+    # The prompt holds what the old settings read. Only on a real change: the app
+    # restates these on every connect, and each read is a billed call to Zep.
+    if memory_cfg != before and getattr(agent, "_memory", None):
+        await agent._refresh_memory_context()
 
 
 # Backward-compatible alias for any modules importing the old name.

@@ -15,7 +15,7 @@ recent earlier session, and until the new one has an exchange of its own, Zep's
 context is asked relative to that earlier session too.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from .utils import logger
@@ -50,6 +50,8 @@ class ContextBudget:
     #: Facts and entities kept when the template path is unavailable.
     facts: int
     fallback_entities: int
+    #: The panel's "include stored facts". Off, the template asks for none.
+    with_facts: bool = True
 
     @property
     def template_id(self) -> str:
@@ -58,13 +60,14 @@ class ContextBudget:
         Templates are project-wide in Zep; the old per-user id created one
         identical template for every user that ever opened a session.
         """
-        return f"{TEMPLATE_PREFIX}-v2-e{self.edges}-n{self.entities}"
+        facts = f"e{self.edges}" if self.with_facts else "nofacts"
+        return f"{TEMPLATE_PREFIX}-v2-{facts}-n{self.entities}"
 
     @property
     def template(self) -> str:
+        facts = f"# RELEVANT FACTS\n%{{edges limit={self.edges}}}\n\n" if self.with_facts else ""
         return (
-            "# USER PROFILE\n%{user_summary}\n\n"
-            f"# RELEVANT FACTS\n%{{edges limit={self.edges}}}\n\n"
+            f"# USER PROFILE\n%{{user_summary}}\n\n{facts}"
             f"# KEY ENTITIES\n%{{entities limit={self.entities}}}"
         )
 
@@ -80,17 +83,19 @@ BALANCED_BUDGET = ContextBudget(
 RICH_BUDGET = ContextBudget(chars=6000, edges=40, entities=20, facts=16, fallback_entities=12)
 
 
-def budget_for(max_context_messages: int) -> ContextBudget:
+def budget_for(max_context_messages: int, include_facts: bool = True) -> ContextBudget:
     """The budget of the preset that sends this many context messages.
 
     The app's presets are lean (4), balanced (10) and rich (16); anything in
     between rounds to the nearer side.
     """
     if max_context_messages <= 4:
-        return LEAN_BUDGET
-    if max_context_messages <= 10:
-        return BALANCED_BUDGET
-    return RICH_BUDGET
+        budget = LEAN_BUDGET
+    elif max_context_messages <= 10:
+        budget = BALANCED_BUDGET
+    else:
+        budget = RICH_BUDGET
+    return budget if include_facts else replace(budget, with_facts=False)
 
 
 @dataclass
@@ -396,8 +401,9 @@ async def get_context(
         except Exception as e:
             logger.debug("Template-based context failed, falling back: %s", e)
 
-    # Strategy 2: Fallback to thread context + graph search
-    if not context.context_block:
+    # Strategy 2: Fallback to thread context + graph search. Both are facts (Zep's
+    # own context block is mostly that), so neither runs when facts are off.
+    if not context.context_block and include_facts:
         # Get thread context (summary).
         # `thread.get_context` does not exist in zep-cloud; the real call is
         # `get_user_context`, which is the same endpoint the template path uses
@@ -414,36 +420,35 @@ async def get_context(
             logger.warning("Could not retrieve thread context: %s", e)
 
         # Get facts via graph search
-        if include_facts:
-            try:
-                facts_response = await client.graph.search(
-                    user_id=user_id,
-                    query="user information preferences interests goals",
-                    scope="edges",
-                    reranker="cross_encoder",
-                    limit=max(budget.edges, 20),
-                )
-                if facts_response and facts_response.edges:
-                    assistant_lower = kwami_name.lower()
-                    for edge in facts_response.edges:
-                        fact = getattr(edge, "fact", None)
-                        if not fact:
-                            continue
-                        # Skip facts about the assistant
-                        if _is_assistant_fact(fact, assistant_lower):
-                            continue
-                        # The preset's relevance floor. It was passed in and
-                        # never applied; the cross-encoder fills `relevance`.
-                        relevance = getattr(edge, "relevance", None)
-                        if isinstance(relevance, int | float) and relevance < min_relevance:
-                            continue
-                        # Include temporal validity
-                        invalid_at = getattr(edge, "invalid_at", None)
-                        if invalid_at and str(invalid_at) != "present":
-                            fact = f"{fact} (no longer valid since {invalid_at})"
-                        context.facts.append(fact)
-            except Exception as e:
-                logger.debug("Could not retrieve facts via graph: %s", e)
+        try:
+            facts_response = await client.graph.search(
+                user_id=user_id,
+                query="user information preferences interests goals",
+                scope="edges",
+                reranker="cross_encoder",
+                limit=max(budget.edges, 20),
+            )
+            if facts_response and facts_response.edges:
+                assistant_lower = kwami_name.lower()
+                for edge in facts_response.edges:
+                    fact = getattr(edge, "fact", None)
+                    if not fact:
+                        continue
+                    # Skip facts about the assistant
+                    if _is_assistant_fact(fact, assistant_lower):
+                        continue
+                    # The preset's relevance floor. It was passed in and
+                    # never applied; the cross-encoder fills `relevance`.
+                    relevance = getattr(edge, "relevance", None)
+                    if isinstance(relevance, int | float) and relevance < min_relevance:
+                        continue
+                    # Include temporal validity
+                    invalid_at = getattr(edge, "invalid_at", None)
+                    if invalid_at and str(invalid_at) != "present":
+                        fact = f"{fact} (no longer valid since {invalid_at})"
+                    context.facts.append(fact)
+        except Exception as e:
+            logger.debug("Could not retrieve facts via graph: %s", e)
 
     # Always get recent messages (not part of context template)
     if recent_messages is not None:
