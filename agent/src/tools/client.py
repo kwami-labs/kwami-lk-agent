@@ -19,8 +19,9 @@ if TYPE_CHECKING:
 logger = get_logger("client_tools")
 
 
-# A client tool result goes verbatim into the LLM context.
-MAX_CLIENT_TOOL_RESULT_CHARS = 4000
+# A client tool result goes verbatim into the LLM context. At 4000 a page of mail or a
+# Notion document arrived in half.
+MAX_CLIENT_TOOL_RESULT_CHARS = 8000
 
 #: How long the app has to run a client tool and answer.
 CLIENT_TOOL_TIMEOUT_SECONDS = 30.0
