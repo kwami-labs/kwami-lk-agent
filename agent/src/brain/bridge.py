@@ -135,6 +135,9 @@ HOW_WORK_RUNS = {
 #: How long a model that answered "out of quota" is left alone. A daily quota
 #: does not come back sooner; a per-minute one will have by then.
 QUOTA_REST_SECONDS = 15 * 60
+#: How long the models of an account with no money left are skipped: topping it up takes
+#: the user a while, and the next call starts afresh anyway.
+CREDIT_REST_SECONDS = 60 * 60
 #: How many models one task, or one part of it, is tried on: the chosen one and two
 #: fallbacks. One fallback gave up while a third keyed provider sat idle.
 MAX_ATTEMPTS = 3
@@ -1202,18 +1205,31 @@ class Bridge:
         except Exception:
             logger.debug("Could not send a task's result to the app", exc_info=True)
 
-    def _rest(self, model: BrainModel) -> None:
+    def _rest_after(self, model: BrainModel, answer: BrainAnswer) -> None:
+        """Skip what this failure says will fail again."""
+        if answer.out_of_credit:
+            # Every model on that key, until it is topped up. One that the PC's plan can
+            # take is not on the key, so it stays.
+            plan_has_room = bool(self._keys.get(ACCOUNT_MARK))
+            for other in self.config.models:
+                on_key = other.access == "api" or (other.access != "account" and not plan_has_room)
+                if other.provider == model.provider and (other is model or on_key):
+                    self._rest(other, CREDIT_REST_SECONDS)
+        elif answer.rate_limited:
+            self._rest(model)
+
+    def _rest(self, model: BrainModel, seconds: float = QUOTA_REST_SECONDS) -> None:
         """Skip a model whose quota is spent, for a while.
 
         A free-tier Gemini key allows Gemini 3.5 Flash 20 requests a day
         (2026-10-20). Each task used to try it first anyway, pay a failed
         round trip and only then fall back -- on every step of every task.
         """
-        self._resting[model.id] = time.monotonic() + QUOTA_REST_SECONDS
+        self._resting[model.id] = time.monotonic() + seconds
         logger.info(
             "Brain model %s is out of quota; skipped for %.0f min",
             model.id,
-            QUOTA_REST_SECONDS / 60,
+            seconds / 60,
         )
 
     def _resting_ids(self) -> set[str]:
@@ -1268,8 +1284,7 @@ class Bridge:
             logger.info("Brain model %s failed (%s); trying a fallback", model.id, answer.text)
             if answer.provider_down:
                 down.add(model.provider)
-            if answer.rate_limited:
-                self._rest(model)
+            self._rest_after(model, answer)
             if model.provider == "google" and request.native_search and self._tavily_key:
                 rescued = await self._search_on_tavily(brain_task, kind, difficulty, request, tried)
                 if rescued is not None:
@@ -1813,8 +1828,7 @@ class Bridge:
                 request.tavily_key = ""
             answer = await self._ask(worker, request)
             self._note_brief(brain_task, worker, getattr(answer, "briefed", False))
-            if answer.rate_limited:
-                self._rest(worker)
+            self._rest_after(worker, answer)
             return answer
 
         self._note_model(brain_task, director.label or director.model)

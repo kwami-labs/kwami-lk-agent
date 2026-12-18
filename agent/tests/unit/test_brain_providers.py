@@ -589,3 +589,49 @@ async def test_grok_is_sent_no_reasoning_effort(fake_openai) -> None:
     fake_openai.script = [_response([], text="hola")]
     await run_xai("x", "grok", "grok-5", _request(difficulty="hard"))
     assert fake_openai.calls[0]["reasoning"] is openai.omit
+
+
+def _spent_error(cls: type[Exception], status: int, url: str, text: str) -> Exception:
+    request = httpx.Request("POST", url)
+    return cls(text, response=httpx.Response(status, request=request), body=None)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _spent_error(
+            anthropic.BadRequestError,
+            400,
+            "https://api.anthropic.com",
+            "Your credit balance is too low to access the Anthropic API",
+        ),
+        _spent_error(
+            anthropic.RateLimitError, 429, "https://api.anthropic.com", "credit balance is too low"
+        ),
+    ],
+)
+async def test_anthropic_with_no_money_says_so(fake_anthropic, error) -> None:
+    fake_anthropic.script = [error]
+    answer = await run_anthropic("k", "h", "claude-haiku-5-5", _request())
+    assert answer.out_of_credit and answer.provider_down
+    assert "Anthropic no tiene saldo" in answer.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _spent_error(openai.RateLimitError, 429, "https://api.openai.com", "insufficient_quota"),
+        _spent_error(openai.APIStatusError, 402, "https://api.openai.com", "Payment Required"),
+    ],
+)
+async def test_openai_with_no_money_says_so(fake_openai, error) -> None:
+    fake_openai.script = [error]
+    answer = await run_openai("o", "gpt", "gpt-5.2", _request())
+    assert answer.out_of_credit
+    assert "OpenAI no tiene saldo" in answer.text
+
+
+async def test_gemini_with_no_money_says_so(fake_genai) -> None:
+    fake_genai.reply = _GenaiError(402)
+    answer = await run_gemini("g", "gemini-flash", "gemini-3.8-flash", _request())
+    assert answer.out_of_credit and "Google no tiene saldo" in answer.text

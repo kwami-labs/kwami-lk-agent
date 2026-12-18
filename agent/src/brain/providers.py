@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from ..utils.logging import get_logger
+from ..utils.out_of_credit import is_out_of_credit
 from .ledger import anthropic_cost, search_cost, token_cost
 
 logger = get_logger("brain.providers")
@@ -97,6 +98,8 @@ class BrainAnswer:
     ok: bool = True
     #: The provider said "out of quota" (429): retrying soon only fails again.
     rate_limited: bool = False
+    #: The account has no money left: no model on that key answers until it is topped up.
+    out_of_credit: bool = False
     #: Answered on the Claude account of the user's PC, not on an API key.
     via_account: bool = False
     #: The provider itself failed -- a bad key, a quota, an outage, no connection --
@@ -122,15 +125,22 @@ def _failure(
     *,
     provider_down: bool = False,
     rate_limited: bool = False,
+    out_of_credit: bool = False,
 ) -> BrainAnswer:
     return BrainAnswer(
         text=message,
         model_id=model_id,
         model=model,
         ok=False,
-        provider_down=provider_down or rate_limited,
+        provider_down=provider_down or rate_limited or out_of_credit,
         rate_limited=rate_limited,
+        out_of_credit=out_of_credit,
     )
+
+
+def _spent(model_id: str, model: str, name: str) -> BrainAnswer:
+    """The account has no money left, which waiting does not fix: say so."""
+    return _failure(model_id, model, f"Tu cuenta de {name} no tiene saldo.", out_of_credit=True)
 
 
 def _server_side(status: int | None) -> bool:
@@ -276,7 +286,9 @@ async def run_anthropic(
             break
     except anthropic.AuthenticationError:
         return _failure(model_id, model, "La clave de Anthropic no es válida.", provider_down=True)
-    except anthropic.RateLimitError:
+    except anthropic.RateLimitError as e:
+        if is_out_of_credit(e):
+            return _spent(model_id, model, "Anthropic")
         # The SDK has already retried it; one more task now only fails again.
         return _failure(
             model_id,
@@ -286,6 +298,8 @@ async def run_anthropic(
         )
     except anthropic.APIStatusError as e:
         logger.warning("Anthropic %s failed: %s", model, e)
+        if is_out_of_credit(e):
+            return _spent(model_id, model, "Anthropic")
         return _failure(
             model_id,
             model,
@@ -339,6 +353,8 @@ async def run_gemini(api_key: str, model_id: str, model: str, request: BrainRequ
     except Exception as e:  # google-genai raises one error family for everything
         logger.warning("Gemini %s failed: %s", model, e)
         code = getattr(e, "code", None)
+        if code == 402:
+            return _spent(model_id, model, "Google")
         if code == 429:
             return _failure(
                 model_id, model, "La cuota de Gemini está agotada ahora mismo.", rate_limited=True
@@ -444,12 +460,16 @@ async def run_openai(
                 )
     except openai.AuthenticationError:
         return _failure(model_id, model, f"La clave de {name} no es válida.", provider_down=True)
-    except openai.RateLimitError:
+    except openai.RateLimitError as e:
+        if is_out_of_credit(e):
+            return _spent(model_id, model, name)
         return _failure(
             model_id, model, f"{name} está limitando las peticiones ahora mismo.", rate_limited=True
         )
     except openai.APIError as e:
         logger.warning("%s %s failed: %s", name, model, e)
+        if is_out_of_credit(e):
+            return _spent(model_id, model, name)
         return _failure(
             model_id, model, f"{name} devolvió un error.", provider_down=_openai_down(e)
         )
@@ -555,12 +575,16 @@ async def run_compatible(
                 )
     except openai.AuthenticationError:
         return _failure(model_id, model, f"La clave de {name} no es válida.", provider_down=True)
-    except openai.RateLimitError:
+    except openai.RateLimitError as e:
+        if is_out_of_credit(e):
+            return _spent(model_id, model, name)
         return _failure(
             model_id, model, f"{name} está limitando las peticiones ahora mismo.", rate_limited=True
         )
     except openai.APIError as e:
         logger.warning("%s %s failed: %s", name, model, e)
+        if is_out_of_credit(e):
+            return _spent(model_id, model, name)
         return _failure(
             model_id, model, f"{name} devolvió un error.", provider_down=_openai_down(e)
         )
