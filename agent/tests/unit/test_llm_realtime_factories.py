@@ -559,3 +559,16 @@ def test_the_app_offers_gemini_live_on_livekit_credentials_alone(env_setting) ->
         REALTIME_REQUIREMENTS["google"], {"LIVEKIT_API_KEY": "k", "LIVEKIT_API_SECRET": "s"}
     )
     assert not _met(REALTIME_REQUIREMENTS["google"], {"LIVEKIT_API_KEY": "k"})
+
+
+def test_gemini_live_slides_old_turns_out_instead_of_rebilling_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin = StrictGoogleRealtime()
+    monkeypatch.setattr(realtime_module, "google", plugin)
+
+    create_realtime_model(voice(realtime_provider="google", realtime_model=""))
+
+    (window,) = plugin.windows
+    assert window.trigger_tokens == realtime_module.GEMINI_CONTEXT_TRIGGER_TOKENS
+    assert window.sliding_window.target_tokens == realtime_module.GEMINI_CONTEXT_TARGET_TOKENS

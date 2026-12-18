@@ -102,6 +102,22 @@ def _server_vad(config: KwamiVoiceConfig):
     )
 
 
+#: Gemini Live keeps every second of the call's audio in its context and bills
+#: it again as input on every reply, so a long call grew dearer by the minute
+#: (and stopped at Live's 15-minute audio limit). Past `trigger` tokens the
+#: oldest turns slide out down to `target`: about 16 and 8 minutes of audio.
+GEMINI_CONTEXT_TRIGGER_TOKENS = 32_000
+GEMINI_CONTEXT_TARGET_TOKENS = 16_000
+
+
+def _gemini_context_window() -> Any:
+    """Gemini Live's sliding context window (the SDK arrives with the Google plugin)."""
+    return genai_types.ContextWindowCompressionConfig(
+        trigger_tokens=GEMINI_CONTEXT_TRIGGER_TOKENS,
+        sliding_window=genai_types.SlidingWindow(target_tokens=GEMINI_CONTEXT_TARGET_TOKENS),
+    )
+
+
 def _gemini_activity_detection(config: KwamiVoiceConfig) -> Any:
     """Gemini Live's server-side turn detection, or NOT_GIVEN for its default.
 
@@ -215,6 +231,7 @@ def create_realtime_model(config: KwamiVoiceConfig):
                 ),
                 temperature=config.llm_temperature,
                 realtime_input_config=_gemini_activity_detection(config),
+                context_window_compression=_gemini_context_window(),
                 **_gemini_modalities(text_only),
             )
 
