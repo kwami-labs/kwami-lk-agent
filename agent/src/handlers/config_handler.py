@@ -390,6 +390,11 @@ async def handle_config_update(
             await update_soul(session, current_agent, config_payload)
         elif update_type == "tools":
             await update_tools(current_agent, config_payload)
+        elif update_type == "provider_keys":
+            # A key connected or removed in the app: the brain and the voice use it now.
+            bridge = current_agent._bridge()
+            if bridge is not None:
+                await bridge.refresh_user_keys()
 
     except Exception:
         logger.exception("Error updating %s", update_type)

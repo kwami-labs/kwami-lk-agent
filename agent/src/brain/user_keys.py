@@ -47,6 +47,17 @@ async def load_user_keys(
     names: Mapping[str, str] = PROVIDER_KEYS,
 ) -> dict[str, str]:
     """`{ENV_VAR_NAME: key}` for what this user connected. Empty on any trouble."""
+    return await read_user_keys(store, user_id, secret, names) or {}
+
+
+async def read_user_keys(
+    store: SupabaseClient,
+    user_id: str,
+    secret: str,
+    names: Mapping[str, str] = PROVIDER_KEYS,
+) -> dict[str, str] | None:
+    """Like `load_user_keys`, but None when the table could not be read: a re-read
+    mid-call must not take a failed read for "every key was removed"."""
     if not secret or not user_id:
         return {}
     try:
@@ -59,6 +70,8 @@ async def load_user_keys(
         {"select": "provider,encrypted_key", "user_id": f"eq.{user_id}"},
         what="the user's model keys",
     )
+    if rows is None:
+        return None
     keys: dict[str, str] = {}
     for row in rows or []:
         name = names.get(str(row.get("provider")))

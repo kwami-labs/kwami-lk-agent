@@ -93,7 +93,7 @@ from .router import (
 )
 from .selfwork import REPOS
 from .team import AGENT_NAME, agent_fields_from_voice
-from .user_keys import VOICE_PROVIDER_KEYS, load_user_keys
+from .user_keys import VOICE_PROVIDER_KEYS, load_user_keys, read_user_keys
 
 logger = get_logger("brain.bridge")
 
@@ -492,6 +492,37 @@ class Bridge:
         await self._refresh_account(force=True)
         await self.publish_status()
         await self._regate_voice()
+
+    async def refresh_user_keys(self) -> bool:
+        """Read the user's keys again, mid-call. True when they changed.
+
+        They were read once per call, so a key connected or removed in the app counted
+        only from the next one. The app says so when it changes one.
+        """
+        owner = self.user_id
+        if self._keys_store is None or not owner or self._keys_owner != owner:
+            return False
+        keys = await read_user_keys(self._keys_store, owner, self._keys_secret)
+        voice = await read_user_keys(
+            self._keys_store, owner, self._keys_secret, VOICE_PROVIDER_KEYS
+        )
+        # A table that could not be read is not a user with no keys.
+        if keys is None or voice is None or self.user_id != owner:
+            return False
+        marks = {name: key for name, key in self._keys.items() if name == ACCOUNT_MARK}
+        fresh = {**self._deployment_keys, **keys, **marks}
+        if fresh == self._keys and voice == self.voice_keys:
+            return False
+        self._keys = fresh
+        # In place: the voice's config holds this same dict (main.py).
+        self.voice_keys.clear()
+        self.voice_keys.update(voice)
+        # A model that was resting for lack of money may have another account now.
+        self._resting.clear()
+        logger.info("The user's keys changed mid-call: %s", sorted(keys))
+        await self.publish_status()
+        await self._regate_voice()
+        return True
 
     async def _refresh_account(self, force: bool = False) -> None:
         """Whether the Claude account of this user's PC can take work right now.
