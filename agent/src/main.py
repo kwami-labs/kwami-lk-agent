@@ -449,6 +449,8 @@ async def _run_session(ctx: JobContext) -> None:
         lambda: bool(
             state.current_agent is not None
             and state.current_agent.kwami_config.voice.thinking_sound
+            # Answers shown on screen only (runtime/voice_command.py): no sound either.
+            and session.output.audio_enabled
         )
     )
     thinking_sound.attach(ctx.room, session)

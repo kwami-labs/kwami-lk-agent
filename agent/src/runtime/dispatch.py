@@ -22,6 +22,7 @@ from ..domain.tool_result import was_refused
 from ..handlers import handle_config_update, handle_full_config, handle_tool_result
 from ..utils.logging import get_logger
 from .container import SyntheticRunContext
+from .voice_command import VOICE_COMMAND_UPDATES, apply_voice_command
 
 logger = get_logger("dispatch")
 
@@ -158,6 +159,10 @@ class DataMessageRouter:
             bridge = getattr(self.deps, "bridge", None)
             if bridge is not None:
                 bridge.configure(parse_brain(message.get("config")))
+            return
+        if message.get("updateType") in VOICE_COMMAND_UPDATES:
+            # These belong to the session: no rebuild, no lock.
+            apply_voice_command(self.session, message.get("updateType"), message.get("config"))
             return
         self.state.spawn(
             self.state.run_serialized(
