@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 from pathlib import Path
+from typing import Any
 
 from .envfile import load_env_file
 
@@ -37,6 +38,7 @@ from .runtime import (
 from .runtime.action_feed import ActionFeed
 from .runtime.away import USER_AWAY_SECONDS, PhoneAwayWatcher
 from .runtime.defaults import placeholder_config
+from .runtime.dispatch import DATA_STREAM_TOPIC, read_streamed_message
 from .runtime.pipeline import create_agent_from_config
 from .runtime.recovery import install_realtime_rescue
 from .runtime.sip_call import owner_in_room, owner_on_call
@@ -262,6 +264,7 @@ async def _run_session(ctx: JobContext) -> None:
         keys=settings.provider_keys, tavily_key=settings.tavily_api_key, settings=settings
     )
     _bridges[ctx.room.name] = deps.bridge
+
     # Turn-taking tuned for Spanish: multilingual end-of-turn detection,
     # learned endpointing and early LLM generation (runtime/turn_taking.py).
     session = AgentSession(
@@ -335,16 +338,44 @@ async def _run_session(ctx: JobContext) -> None:
 
     state.user_keys_ready = deps.bridge.keys_ready
 
-    def handle_data(data: rtc.DataPacket) -> None:
-        message = decode_data_message(data.data)
-        if message is None:
-            return
+    def route(message: dict[str, Any]) -> None:
         try:
             router.handle(message)
         except Exception:
             logger.exception("Error handling data message")
 
+    # Messages are handled in the order the app sent them. One too big for a data
+    # packet comes as a text stream (DATA_STREAM_TOPIC) and takes a moment to read,
+    # so what arrives meanwhile waits: an update handled before the full config
+    # would be overwritten by the older values in it.
+    inbox: asyncio.Queue[Any] = asyncio.Queue()
+    reading: set[asyncio.Task[None]] = set()
+
+    async def drain_inbox() -> None:
+        while not inbox.empty():
+            item = inbox.get_nowait()
+            message = item if isinstance(item, dict) else await read_streamed_message(item)
+            if message is not None:
+                route(message)
+
+    def handle_data(data: rtc.DataPacket) -> None:
+        message = decode_data_message(data.data)
+        if message is None:
+            return
+        if reading:
+            inbox.put_nowait(message)
+        else:
+            route(message)
+
+    def handle_stream(reader: Any, _sender: str) -> None:
+        inbox.put_nowait(reader)
+        if not reading:
+            task = asyncio.ensure_future(drain_inbox())
+            reading.add(task)
+            task.add_done_callback(reading.discard)
+
     ctx.room.on("data_received", handle_data)
+    ctx.room.register_text_stream_handler(DATA_STREAM_TOPIC, handle_stream)
 
     # Register cleanup for when the session ends
     ctx.add_shutdown_callback(state.cleanup)
