@@ -250,13 +250,31 @@ def session_language(config: KwamiVoiceConfig) -> str:
     return "" if language == "multi" else language
 
 
-def elevenlabs_key(config: KwamiVoiceConfig | None = None) -> str:
-    """The user's ElevenLabs key, else ours under either spelling, else ""."""
-    own = config.key_for(*EnvVars.ELEVENLABS).get("api_key") if config is not None else None
-    if own:
-        return own
+#: Voices designed for the characters (the app's `voicePersonas.ts`). They live in this
+#: deployment's ElevenLabs account, so a user's own key cannot speak them.
+DESIGNED_ELEVENLABS_VOICES = frozenset(
+    {
+        "hJ8c5S51sAyQqz7QaCFy",  # Cine
+        "gPMMGH6RuQIzTEF7tPvh",  # Grave
+        "qSukQ8DWG391NxzhQB8J",  # Sobrio
+        "TPiookPUZQ1R0cC2Enwe",  # Claro
+        "WHOJDqzCafRk2dAUIxxB",  # Británico
+        "tjU8IXOtwi9SR61U8hgY",  # Seco
+        "7DhuphZTKDjiMKbUjawV",  # Irlandesa
+        "r38nWKEfEkdcb3l6HqyC",  # Serena
+    }
+)
+
+
+def elevenlabs_key(config: KwamiVoiceConfig | None = None, voice: str = "") -> str:
+    """The user's ElevenLabs key, else ours under either spelling, else "".
+
+    Ours first for a `voice` that only our account has.
+    """
+    own = config.key_for(*EnvVars.ELEVENLABS).get("api_key", "") if config is not None else ""
     keys = get_settings().provider_keys
-    return next((keys[name] for name in EnvVars.ELEVENLABS if keys.get(name)), "")
+    ours = next((keys[name] for name in EnvVars.ELEVENLABS if keys.get(name)), "")
+    return (ours or own) if voice in DESIGNED_ELEVENLABS_VOICES else (own or ours)
 
 
 def _create_elevenlabs_tts(config: KwamiVoiceConfig):
@@ -290,7 +308,7 @@ def _create_elevenlabs_tts(config: KwamiVoiceConfig):
     # Models without language enforcement ignore it.
     language = session_language(config) or NOT_GIVEN
 
-    api_key = elevenlabs_key(config)
+    api_key = elevenlabs_key(config, voice_id)
     if api_key:
         logger.info("🔊 Using the ElevenLabs plugin: %s:%s", model, voice_id)
         return elevenlabs.TTS(voice_id=voice_id, model=model, api_key=api_key, language=language)

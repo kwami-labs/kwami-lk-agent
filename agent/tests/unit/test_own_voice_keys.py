@@ -61,6 +61,14 @@ def test_elevenlabs_prefers_the_users_key_over_ours(monkeypatch) -> None:
     assert tts.elevenlabs_key(config) == KEY
 
 
+def test_a_voice_designed_for_a_character_speaks_on_our_key(env_setting) -> None:
+    """It lives in our account: on the user's own key it was silence, then another voice."""
+    env_setting("ELEVEN_API_KEY", "ours")
+    config = KwamiVoiceConfig(user_keys={"ELEVEN_API_KEY": KEY})
+    assert tts.elevenlabs_key(config, "hJ8c5S51sAyQqz7QaCFy") == "ours"
+    assert tts.elevenlabs_key(config, "JBFqnCBsd6RMkjVDRZzb") == KEY
+
+
 def test_a_realtime_model_is_built_on_the_users_key(monkeypatch) -> None:
     fake = MagicMock()
     monkeypatch.setattr(realtime, "openai", fake)
@@ -77,7 +85,7 @@ def test_a_realtime_model_is_built_on_the_users_key(monkeypatch) -> None:
     [
         ("api.openai.com/tts-1", "openai"),
         ("api.anthropic.com/claude-haiku-5-5", "anthropic"),
-        ("Gemini/gemini-3.5-flash", "google"),
+        ("Gemini/gemini-3.6-flash", "google"),
         ("ElevenLabs/eleven_flash_v2_5", "elevenlabs"),
         ("Deepgram/nova-3", "deepgram"),
         ("livekit/elevenlabs/scribe_v2_realtime", "livekit"),
