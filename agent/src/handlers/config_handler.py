@@ -810,7 +810,11 @@ def _apply_llm_knobs_live(agent: Any, new_voice: Any) -> None:
     # Only knobs the client was built with: a model built without temperature
     # (Claude from Opus 4.7 on) answers 400 to one.
     if isinstance(getattr(opts, "temperature", None), (int, float)):
-        opts.temperature = new_voice.llm_temperature
+        opts.temperature = temperature_for(new_voice, str(getattr(opts, "model", "")))
+    # LiveKit Inference keeps it among the request's extra fields.
+    extra = getattr(opts, "extra_kwargs", None)
+    if isinstance(extra, dict) and "temperature" in extra:
+        extra["temperature"] = temperature_for(new_voice, "")
     for name in ("max_completion_tokens", "max_output_tokens", "max_tokens"):
         if isinstance(getattr(opts, name, None), int):
             setattr(opts, name, new_voice.llm_max_tokens)

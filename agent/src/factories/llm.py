@@ -48,24 +48,35 @@ MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 _ANTHROPIC_TEMPERATURE_MODELS = re.compile(r"^claude-(3|(opus|sonnet|haiku)-4(-[0-6])?(-\d{8})?$)")
 
 
+#: The Gemini 3 Flash models that take `minimal` thinking: 3.8 answers it with a 400
+#: (2026-12-10), so any other Gemini 3 gets `low`, the least the rest accept.
+_GEMINI_MINIMAL = re.compile(r"^gemini-3(\.[56])?-flash")
+
+
+def _safe_temperature(config: KwamiVoiceConfig) -> float:
+    """The temperature inside what the provider takes: past it every reply is a 400."""
+    top = 1.0 if (config.llm_provider or "").lower() == "anthropic" else 2.0
+    return min(max(config.llm_temperature, 0.0), top)
+
+
 def _anthropic_temperature(config: KwamiVoiceConfig, model: str) -> dict[str, float]:
     if _ANTHROPIC_TEMPERATURE_MODELS.match(model):
-        return {"temperature": config.llm_temperature}
+        return {"temperature": _safe_temperature(config)}
     return {}
 
 
-def _openai_temperature(config: KwamiVoiceConfig, model: str) -> float:
+def temperature_for(config: KwamiVoiceConfig, model: str) -> float:
     """Use temperature=1 for models that only support the default (avoids API 400).
 
     Matches on prefix, not substring: `in` matching forced temperature=1.0 on
     any model whose name merely contained "o1-", such as "llama-o1-8b".
     """
     if not model:
-        return config.llm_temperature
+        return _safe_temperature(config)
     lower = model.lower()
     if any(lower.startswith(prefix) for prefix in _OPENAI_TEMPERATURE_FIXED_MODELS):
         return 1.0
-    return config.llm_temperature
+    return _safe_temperature(config)
 
 
 def _openai_llm(config: KwamiVoiceConfig, model: str, **kwargs):
@@ -77,7 +88,7 @@ def _openai_llm(config: KwamiVoiceConfig, model: str, **kwargs):
     """
     return openai.LLM(
         model=model,
-        temperature=_openai_temperature(config, model),
+        temperature=temperature_for(config, model),
         max_completion_tokens=config.llm_max_tokens,
         **{**config.key_for("OPENAI_API_KEY"), **kwargs},
     )
@@ -119,13 +130,21 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
         # one-sentence spoken reply (2026-10-09), so it is turned down to the
         # minimum here. Older models take a token budget instead of a level.
         thinking: dict[str, str] = (
-            {"thinking_level": "minimal"} if model.startswith("gemini-3") else {}
+            {"thinking_level": "minimal" if _GEMINI_MINIMAL.match(model) else "low"}
+            if model.startswith("gemini-3")
+            else {}
         )
         return google.LLM(
             model=model,
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
             **config.key_for("GOOGLE_API_KEY"),
-            **({"thinking_config": thinking} if thinking else {}),
+            # A model that thinks freely spends this same limit thinking and can end the
+            # turn with nothing said, so only the ones turned down above get it.
+            **(
+                {"thinking_config": thinking, "max_output_tokens": config.llm_max_tokens}
+                if thinking
+                else {}
+            ),
         )
 
     if provider == "anthropic":
@@ -144,6 +163,7 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
             # of what it sends: read from cache, they cost a tenth and arrive sooner.
             caching="ephemeral",
             _strict_tool_schema=False,
+            max_tokens=config.llm_max_tokens,
             **config.key_for("ANTHROPIC_API_KEY"),
             **_anthropic_temperature(config, model),
         )
@@ -157,7 +177,7 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
         # (listed 2026-10-18).
         return groq.LLM(
             model=model or "openai/gpt-oss-120b",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
             **config.key_for("GROQ_API_KEY"),
         )
 
@@ -186,13 +206,13 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
     if provider == "cerebras":
         return openai.LLM.with_cerebras(
             model=model or "llama3.1-70b",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
         )
 
     if provider == "ollama":
         return openai.LLM.with_ollama(
             model=model or "llama3.2",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
         )
 
     return None
