@@ -344,7 +344,7 @@ def parse_brain(data: Any) -> BrainConfig:
     )
     config.search = _choice(data.get("search"), ("native", "tavily", "both"), config.search)
     config.monthly_budget_usd = _number(
-        data.get("monthlyBudgetUsd"), config.monthly_budget_usd, 0.0, 10_000.0
+        data.get("monthlyBudgetUsd"), config.monthly_budget_usd, 0.0, HARD_MONTHLY_CAP_USD
     )
     config.budget_policy = _choice(
         data.get("budgetPolicy"), ("inform", "downgrade", "stop"), config.budget_policy
