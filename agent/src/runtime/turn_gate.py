@@ -25,8 +25,9 @@ from ..utils.logging import get_logger
 
 logger = get_logger("turn_gate")
 
-#: Silence after a held turn before it is answered as it stands.
-HOLD_SECONDS = 1.5
+#: Silence after a held turn before it is answered as it stands. It comes on top of the
+#: end-of-turn wait: at 1.5 s, a "y..." never finished took over two seconds to answer.
+HOLD_SECONDS = 1.2
 #: After this long without a turn committing, a transcript no longer means one is open.
 OPEN_TURN_SECONDS = 6.0
 

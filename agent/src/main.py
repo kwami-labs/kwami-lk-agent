@@ -19,12 +19,14 @@ from livekit.agents import (
     cli,
     room_io,
 )
+from livekit.agents.voice.agent_session import DEFAULT_TTS_TEXT_TRANSFORMS
 from livekit.agents.worker import ServerEnvOption
 
 from .adapters.publisher import LiveKitRoomPublisher
 from .brain import Bridge
 from .brain.cloud import cloud_worker
 from .factories.audio import prewarm_resampler
+from .factories.tts import session_language
 from .factories.vad import prewarm_vad
 from .health import heartbeat_path, run_heartbeat, write_heartbeat
 from .runtime import (
@@ -57,6 +59,7 @@ from .utils.logging import (
     session_context,
 )
 from .utils.room import is_agent_participant, resolve_user_identity
+from .utils.spoken import spoken_transform
 
 logger = get_logger()
 
@@ -267,9 +270,15 @@ async def _run_session(ctx: JobContext) -> None:
 
     # Turn-taking tuned for Spanish: multilingual end-of-turn detection,
     # learned endpointing and early LLM generation (runtime/turn_taking.py).
+    def reply_language() -> str:
+        agent = state.current_agent
+        return session_language(agent.kwami_config.voice) if agent is not None else ""
+
     session = AgentSession(
         userdata=deps,
         turn_handling=session_turn_handling(),
+        # Hours, figures and links read as a person says them (utils/spoken.py).
+        tts_text_transforms=[*DEFAULT_TTS_TEXT_TRANSFORMS, spoken_transform(reply_language)],
         # When the user counts as away; the phone hang-up below acts on it.
         user_away_timeout=USER_AWAY_SECONDS,
     )

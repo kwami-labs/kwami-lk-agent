@@ -70,6 +70,23 @@ def _tool_name(tool: Any) -> str:
     return name if isinstance(name, str) else ""
 
 
+#: What the voice is told when the user cut its last reply off. The framework keeps only
+#: the words that were heard, with nothing to say they stop mid-sentence, so the next
+#: reply started the explanation over from the top.
+INTERRUPTED_NOTE = (
+    "The user cut your last reply off where it stops. Do not repeat what you said: "
+    "answer what they say now; if they ask you to go on, pick up from there."
+)
+
+
+def was_cut_off(turn_ctx: Any) -> bool:
+    """Whether the last thing said in this context is a reply the user interrupted."""
+    for item in reversed(list(getattr(turn_ctx, "items", None) or [])):
+        if getattr(item, "type", None) == "message":
+            return item.role == "assistant" and bool(getattr(item, "interrupted", False))
+    return False
+
+
 class KwamiAgent(
     Agent,
     AgentToolsMixin,
@@ -829,6 +846,10 @@ class KwamiAgent(
             if whole != content:
                 new_message.content = [whole]
                 content = whole
+        if content and is_noise(content):
+            raise StopResponse()
+        if was_cut_off(turn_ctx):
+            turn_ctx.add_message(role="system", content=INTERRUPTED_NOTE)
         if content:
             await self._buffer_for_memory(content)
 

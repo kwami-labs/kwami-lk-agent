@@ -316,9 +316,12 @@ class KwamiVoiceConfig:
     # LiveKit's multilingual end-of-turn "model", plain "vad" silence, or "stt".
     turn_detector: Literal["model", "vad", "stt"] = "model"
 
-    # Silence before the turn may end; learned upwards from the minimum.
-    min_endpointing_delay: float = 0.8
-    max_endpointing_delay: float = 4.0
+    # Silence before the turn may end; learned upwards from the minimum. The turn detector
+    # and `runtime/turn_gate.py` keep an unfinished sentence open, so neither end has to:
+    # 0.8 s cost every answer 0.3 s, and 4 s left 1 turn in 10 waiting about 2.5 s (real
+    # calls, December 2026).
+    min_endpointing_delay: float = 0.5
+    max_endpointing_delay: float = 2.5
 
     # Whether the user can cut the agent off, and how much speech it takes.
     allow_interruptions: bool = True
