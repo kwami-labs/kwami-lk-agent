@@ -173,6 +173,20 @@ class TestTheAgent:
         assert agent.turn_open
         agent._turn_gate.drain()
 
+    async def test_a_cough_is_not_answered_nor_remembered(self):
+        memory = _memory()
+        with pytest.raises(StopResponse):
+            await _agent(memory=memory).on_user_turn_completed(None, _message("Hmm."))
+        memory.buffer_user_message.assert_not_called()
+
+    async def test_a_hesitation_that_nothing_follows_is_not_answered(self, monkeypatch):
+        memory, session = _memory(), MagicMock()
+        agent = _agent(memory=memory)
+        monkeypatch.setattr(KwamiAgent, "session", property(lambda _: session))
+        agent._answer_held_turn("Ehm.")
+        session.generate_reply.assert_not_called()
+        memory.buffer_user_message.assert_not_called()
+
     async def test_the_next_piece_answers_and_remembers_the_whole(self):
         memory = _memory()
         agent = _agent(memory=memory)

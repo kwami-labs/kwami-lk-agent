@@ -891,6 +891,8 @@ class KwamiAgent(
 
     def _answer_held_turn(self, content: str) -> None:
         """The user stayed quiet after a turn that sounded unfinished: answer it as it is."""
+        if is_noise(content):
+            return
         task = asyncio.create_task(self._buffer_for_memory(content))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
