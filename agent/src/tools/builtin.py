@@ -11,7 +11,7 @@ from livekit.agents import RunContext, function_tool
 from livekit.agents.utils import is_given
 
 from ..adapters.http import shared_client
-from ..browser.access import LEVELS, refusal_words
+from ..browser.access import LEVELS, UNREADABLE_WORDS, refusal_words
 from ..browser.downloads import with_downloads as _with_downloads
 from ..browser.local_chrome import (
     SIGNED_IN,
@@ -1137,7 +1137,8 @@ class AgentToolsMixin:
 
         ``address`` defaults to the page in front, since a click can leave the site
         the browser was sent to. Without a list (no database, no user yet) nothing
-        is refused, which is how the browser worked before the list.
+        is refused, which is how the browser worked before the list. With one that
+        cannot be read, everything is.
         """
         bridge: Any = getattr(deps_from_context(context), "bridge", None)
         access = getattr(bridge, "site_access", None)
@@ -1154,7 +1155,7 @@ class AgentToolsMixin:
             decision = await access.decide(user_id, address, needed)
         except Exception:
             logger.warning("Could not check the user's list of sites", exc_info=True)
-            return None
+            return refusal(UNREADABLE_WORDS)
         if decision.allowed:
             return None
         logger.info("Site list: %s refused on %s (%s)", needed, decision.host, decision.level)
