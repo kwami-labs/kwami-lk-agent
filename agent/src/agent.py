@@ -1,6 +1,7 @@
 """Kwami Agent - Dynamic AI agent configured by the Kwami frontend library."""
 
 import asyncio
+from collections.abc import Coroutine
 from datetime import datetime
 from typing import Any
 
@@ -54,6 +55,11 @@ from .utils.room import should_disconnect_as_duplicate
 MAX_SCRAP_WORDS = 3
 
 logger = get_logger("agent")
+
+
+#: The room connects a moment after the agent enters; reports are retried until then.
+REPORT_ATTEMPTS = 10
+REPORT_RETRY_SECONDS = 0.5
 
 
 def _tool_name(tool: Any) -> str:
@@ -138,6 +144,8 @@ class KwamiAgent(
         # Strong references to fire-and-forget tasks. The event loop only holds
         # a weak reference, so a bare create_task can be collected mid-flight.
         self._background_tasks: set[asyncio.Task] = set()
+        # Each stage's last error from the chosen provider (runtime/voice_report.py).
+        self.stage_errors: dict[str, Any] = {}
         # Tools the answer to the current user turn called: a turn that sent the
         # assistant on an errand is kept out of the memory graph (memory/gate.py).
         self._turn_tools: list[str] = []
@@ -392,6 +400,67 @@ class KwamiAgent(
             logger.warning("Could not publish the tool inventory", exc_info=True)
             return False
 
+    async def publish_voice_status(self) -> bool:
+        """Tell the app what this call hears, thinks and speaks with right now.
+
+        The panel shows it beside what the user chose, so a backup standing in
+        is seen, not guessed. Never raises.
+        """
+        from .adapters.publisher import LiveKitRoomPublisher
+        from .runtime.voice_report import voice_report
+
+        try:
+            payload = voice_report(self)
+            return await LiveKitRoomPublisher(room_from_context(None, self.room)).publish(payload)
+        except Exception:
+            logger.warning("Could not publish the voice status", exc_info=True)
+            return False
+
+    async def _publish_reports(
+        self, *, attempts: int = REPORT_ATTEMPTS, delay: float = REPORT_RETRY_SECONDS
+    ) -> bool:
+        """Send the tool inventory and the voice status, again until the room is up.
+
+        The agent enters a moment before the room connects, and reports sent
+        then are dropped: only a later reconfiguration re-sent them, so a call
+        without one left the app's panels empty.
+        """
+        for attempt in range(attempts):
+            if attempt:
+                await asyncio.sleep(delay)
+            if self._superseded():
+                return False
+            if await self.publish_tool_inventory() and await self.publish_voice_status():
+                return True
+        logger.warning("The tool inventory never reached the app: no room to publish to")
+        return False
+
+    def _watch_backups(self) -> None:
+        """A stage moving to a backup, or back, reaches the panel at once."""
+        for stage, members in (
+            ("stt", "_stt_instances"),
+            ("llm", "_llm_instances"),
+            ("tts", "_tts_instances"),
+        ):
+            chain = getattr(getattr(self, stage, None), members, None)
+            if not chain:
+                continue
+            getattr(self, stage).on(f"{stage}_availability_changed", self._on_backup_changed)
+
+            def keep_error(event: Any, stage: str = stage) -> None:
+                self.stage_errors[stage] = getattr(event, "error", None)
+
+            chain[0].on("error", keep_error)
+
+    def _on_backup_changed(self, _event: Any) -> None:
+        if not self._superseded():
+            self._in_background(self.publish_voice_status())
+
+    def _in_background(self, work: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.create_task(work)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     def _registered_client_tool_names(self) -> set[str]:
         """Names of the client-side tools currently registered on this agent."""
         manager = getattr(self, "client_tools", None)
@@ -478,7 +547,8 @@ class KwamiAgent(
             await self.refresh_brain_gating()
         except Exception:
             logger.warning("Could not re-gate the search tools on entry", exc_info=True)
-        await self.publish_tool_inventory()
+        self._watch_backups()
+        self._in_background(self._publish_reports())
 
         logger.info(
             "Kwami agent '%s' (%s) entered room successfully",
