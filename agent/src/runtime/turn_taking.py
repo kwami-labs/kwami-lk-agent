@@ -40,7 +40,6 @@ from typing import Any
 
 from livekit import rtc
 from livekit.agents import inference
-from livekit.agents.types import NOT_GIVEN
 from livekit.agents.voice.room_io.types import NoiseCancellationParams
 from livekit.agents.voice.turn import TurnHandlingOptions
 
@@ -110,10 +109,13 @@ def session_turn_handling(voice: KwamiVoiceConfig | None = None) -> TurnHandling
 def agent_turn_handling(pipeline_type: str) -> Any:
     """Per-agent overrides: adaptive interruptions on the standard pipeline.
 
-    A realtime model takes the turns itself, on the hybrid pipeline too.
+    A realtime model takes the turns itself, on the hybrid pipeline too, and is built
+    with the user's interruption setting (factories/realtime.py). The framework refuses to
+    start an agent whose session says "no interruptions" over a model that takes its own
+    turns, so with that toggle off a Live call never answered: here it is always on.
     """
     if pipeline_type in REALTIME_MODEL_PIPELINES:
-        return NOT_GIVEN
+        return TurnHandlingOptions(interruption={"enabled": True})
     return TurnHandlingOptions(interruption={"mode": "adaptive"})
 
 

@@ -84,6 +84,17 @@ def _deepgram_keyterms(model: str, config: KwamiVoiceConfig) -> list[str] | NotG
     return list(dict.fromkeys([*config.stt_keyterms, *DEFAULT_KEYTERMS]))[:MAX_KEYTERMS]
 
 
+def update_keyterms(stt: Any, config: KwamiVoiceConfig) -> bool:
+    """Give a running Deepgram STT the new words to expect. False for any other engine."""
+    if not isinstance(stt, deepgram.STT):
+        return False
+    keyterms = _deepgram_keyterms(stt.model, config)
+    if not keyterms:
+        return False
+    stt.update_options(keyterm=keyterms)
+    return True
+
+
 def create_stt(config: KwamiVoiceConfig):
     """Create STT instance based on configuration."""
     provider = config.stt_provider.lower()
@@ -200,7 +211,8 @@ def create_stt(config: KwamiVoiceConfig):
             return cartesia.STT(
                 **config.key_for("CARTESIA_API_KEY"),
                 model=model or "ink-whisper",
-                language=config.stt_language or "en",
+                # One language at a time: "multi" chosen on another engine is none here.
+                language="en" if config.stt_language in ("", "multi") else config.stt_language,
             )
 
         else:
@@ -210,7 +222,7 @@ def create_stt(config: KwamiVoiceConfig):
             return deepgram.STT(
                 **config.key_for("DEEPGRAM_API_KEY"),
                 model=DeepgramModels.DEFAULT_STT,
-                language="en",
+                language=config.stt_language or "en",
             )
 
     except Exception:
@@ -218,5 +230,5 @@ def create_stt(config: KwamiVoiceConfig):
         return deepgram.STT(
             **config.key_for("DEEPGRAM_API_KEY"),
             model=DeepgramModels.DEFAULT_STT,
-            language="en",
+            language=config.stt_language or "en",
         )

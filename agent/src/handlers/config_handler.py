@@ -28,8 +28,10 @@ from .listening import (
 )
 from .realtime import (
     REALTIME_PIPELINE,
+    STANDARD_PIPELINE,
     has_realtime_keys,
     is_realtime_model,
+    rebuild_agent,
     requested_pipeline,
     switch_pipeline,
     update_realtime,
@@ -431,10 +433,16 @@ async def update_voice(
     # need no rebuild. The panel sends them on their own, on every connect.
     listening_changed = apply_listening(agent.kwami_config.voice, parse_listening(config))
     apply_to_session(session, agent, agent.kwami_config.voice, listening_changed, vad)
+    current_pipeline = agent.kwami_config.voice.pipeline_type
     if is_listening_only(config):
+        # A Live model is told whether it can be interrupted when it is built.
+        if "allow_interruptions" in listening_changed and (
+            current_pipeline in REALTIME_MODEL_PIPELINES
+        ):
+            voice = replace(agent.kwami_config.voice)
+            rebuild_agent(session, state, agent, voice, vad, create_agent_fn)
         return
 
-    current_pipeline = agent.kwami_config.voice.pipeline_type
     target_pipeline = requested_pipeline(config)
 
     if target_pipeline is not None and target_pipeline != current_pipeline:
@@ -473,15 +481,7 @@ async def update_voice(
     if provider_changed:
         logger.info("Auto-detected provider change: %s -> %s", current_provider, new_provider)
 
-    # Some providers don't support live speed updates via update_options and need agent recreation.
-    # Only trigger recreation if speed actually changed from current value.
-    recreate_on_speed_change_providers = {"elevenlabs", "rime"}
-    requires_recreate_for_speed = current_provider in recreate_on_speed_change_providers
     is_elevenlabs = current_provider == "elevenlabs"
-    current_speed = agent.kwami_config.voice.tts_speed or 1.0
-    new_speed = config.get("tts_speed")
-    speed_actually_changed = new_speed is not None and float(new_speed) != float(current_speed)
-    speed_changed = speed_actually_changed and requires_recreate_for_speed
 
     # The TTS direction is fixed when the engine is built, so a new one means a
     # new engine. Read with `in`: an empty string is how the app clears it.
@@ -511,17 +511,53 @@ async def update_voice(
         and is_livekit_voice(new_voice) != is_livekit_voice(agent.kwami_config.voice.tts_voice)
     )
 
-    if provider_changed or speed_changed or style_changed or model_changed or route_changed:
+    # An ElevenLabs voice speaks on the key of the account it lives in, fixed when built.
+    voice_now = agent.kwami_config.voice
+    key_changed = (
+        not provider_changed
+        and new_provider == "elevenlabs"
+        and bool(new_voice)
+        and elevenlabs_key(voice_now, new_voice or "")
+        != elevenlabs_key(voice_now, voice_now.tts_voice)
+    )
+
+    # Taking a setting away leaves the voice's own, which no engine goes back to live.
+    new_tuning = parse_tuning(config["tts_tuning"]) if "tts_tuning" in config else None
+    tuning_cleared = (
+        new_tuning is not None
+        and new_provider not in new_tuning
+        and new_provider in voice_now.tts_tuning
+    )
+
+    # Changing who thinks comes in this same message: read for TTS and STT only, the old
+    # LLM went on answering (and billing) while the panel showed the new one.
+    llm_changed = current_pipeline == STANDARD_PIPELINE and _apply_llm_fields(
+        replace(agent.kwami_config.voice), config
+    )
+
+    if (
+        provider_changed
+        or style_changed
+        or model_changed
+        or route_changed
+        or key_changed
+        or tuning_cleared
+        or llm_changed
+    ):
         reason = (
             "provider change"
             if provider_changed
-            else f"speed change ({current_provider})"
-            if speed_changed
             else "model change"
             if model_changed
             else "Cartesia to LiveKit voice"
             if route_changed
+            else "voice of another account"
+            if key_changed
             else "voice direction change"
+            if style_changed
+            else "voice back to its own settings"
+            if tuning_cleared
+            else "new LLM"
         )
         logger.info("Switching TTS: %s -> %s (%s)", current_provider, new_provider, reason)
 
@@ -548,15 +584,15 @@ async def update_voice(
             new_voice_config.tts_speed = speed_in
         if new_style is not None:
             new_voice_config.tts_style = new_style
+        if new_tuning is not None:
+            new_voice_config.tts_tuning = new_tuning
         # `updateVoiceLive` sends TTS and STT in one message. Built from the
         # old STT settings, the rebuild dropped the STT half.
         _apply_stt_fields(new_voice_config, config)
+        if llm_changed:
+            _apply_llm_fields(new_voice_config, config)
 
-        new_config = clone_config(agent.kwami_config)
-        new_config.voice = new_voice_config
-
-        new_agent = create_agent_fn(new_config, vad, agent._memory, skip_greeting=True)
-        state.update_agent(session, new_agent)
+        rebuild_agent(session, state, agent, new_voice_config, vad, create_agent_fn)
         logger.info("Switched to %s TTS", new_provider)
     else:
         # Same provider - just update options if supported
@@ -596,8 +632,9 @@ async def _update_tts_options(
         or "elevenlabs" in tts_model
     )
     is_openai_tts = "openai" in tts_module and not is_inference_tts
-    # Gemini TTS names its voice `voice_name` and has no speed option.
+    # Gemini TTS names its voice `voice_name`; Deepgram's voice is the model.
     is_gemini_tts = "gemini_tts" in tts_module
+    is_deepgram_tts = "deepgram" in tts_module
 
     if new_voice:
         # Validate voice against current TTS provider to avoid sending
@@ -622,19 +659,27 @@ async def _update_tts_options(
                 updates["voice_id"] = new_voice
             elif is_gemini_tts:
                 updates["voice_name"] = new_voice
+            elif is_deepgram_tts:
+                updates["model"] = new_voice
             else:
                 updates["voice"] = new_voice
 
-    # LiveKit Inference TTS (ElevenLabs, Rime) doesn't support speed in update_options
+    # Only what moved: ElevenLabs takes it with settings that replace the voice's own.
+    voice = agent.kwami_config.voice
+    wanted = replace(voice, tts_voice=new_voice or voice.tts_voice)
     speed_in = number(config, "tts_speed")
-    if speed_in is not None and not is_inference_tts and not is_gemini_tts:
-        updates["speed"] = speed_in
+    if speed_in is not None:
+        wanted.tts_speed = speed_in
+    if "tts_tuning" in config:
+        wanted.tts_tuning = parse_tuning(config["tts_tuning"])
+    settings: dict[str, Any] = {}
+    if (wanted.tts_speed, wanted.tts_tuning) != (voice.tts_speed, voice.tts_tuning):
+        settings = voice_options(wanted)
+        updates.update(settings)
 
     if updates and hasattr(tts, "update_options"):
-        # Each plugin takes its own options: ElevenLabs has no `speed` (a new
-        # speed rebuilds it, above), Deepgram no `voice` (its voice is the
-        # model). One option it does not take used to fail the whole call, so
-        # a new ElevenLabs voice mid-call never reached the TTS.
+        # Each plugin takes its own options. One it does not take used to fail
+        # the whole call, so a new ElevenLabs voice mid-call never reached the TTS.
         updates, dropped = _supported_options(tts.update_options, updates)
         if dropped:
             logger.debug("TTS %s takes no %s; not sent", type(tts).__name__, sorted(dropped))
@@ -642,10 +687,10 @@ async def _update_tts_options(
         try:
             tts.update_options(**updates)
             # Update stored config to reflect new values
-            if "voice" in updates or "voice_id" in updates or "voice_name" in updates:
-                agent.kwami_config.voice.tts_voice = new_voice
-            if "speed" in updates:
-                agent.kwami_config.voice.tts_speed = speed_in
+            if updates.keys() & {"voice", "voice_id", "voice_name", "model"}:
+                voice.tts_voice = new_voice
+            if updates.keys() & settings.keys():
+                voice.tts_speed, voice.tts_tuning = wanted.tts_speed, wanted.tts_tuning
             logger.info("Updated TTS options: %s", updates)
         except Exception as e:
             logger.warning("Failed to update TTS options: %s", e)
@@ -674,6 +719,18 @@ def _apply_stt_fields(voice_config: Any, config: dict[str, Any]) -> None:
         voice_config.stt_language = config["stt_language"]
 
 
+def _apply_llm_fields(voice_config: Any, config: dict[str, Any]) -> bool:
+    """Copy the LLM half of a voice update onto a voice config. True when it changed."""
+    before = (voice_config.llm_provider, voice_config.llm_model)
+    provider = text(config, "llm_provider", "llmProvider")
+    model = text(config, "llm_model", "llmModel")
+    if provider:
+        voice_config.llm_provider = provider
+    if model:
+        voice_config.llm_model = strip_model_prefix(model, voice_config.llm_provider)
+    return before != (voice_config.llm_provider, voice_config.llm_model)
+
+
 async def _update_stt_if_needed(
     session: AgentSession,
     state: SessionState,
@@ -698,8 +755,13 @@ async def _update_stt_if_needed(
         != agent.kwami_config.voice.stt_model
     )
 
-    if stt_provider_changed or stt_model_changed:
-        # STT provider/model change requires agent recreation
+    # A new language is a rebuild too: each engine spells it its own way, the voice speaks
+    # in it (factories/tts.py), and the backups behind both were built with the old one.
+    language_changed = bool(config.get("stt_language")) and (
+        config["stt_language"] != agent.kwami_config.voice.stt_language
+    )
+
+    if stt_provider_changed or stt_model_changed or language_changed:
         current_stt = agent.kwami_config.voice.stt_provider
         new_stt = config.get("stt_provider", current_stt)
         logger.info("Switching STT: %s -> %s", current_stt, new_stt)
@@ -707,31 +769,8 @@ async def _update_stt_if_needed(
         new_voice_config = replace(agent.kwami_config.voice)
         _apply_stt_fields(new_voice_config, config)
 
-        new_config = clone_config(agent.kwami_config)
-        new_config.voice = new_voice_config
-
-        new_agent = create_agent_fn(new_config, vad, agent._memory, skip_greeting=True)
-        state.update_agent(session, new_agent)
+        rebuild_agent(session, state, agent, new_voice_config, vad, create_agent_fn)
         logger.info("Switched to %s STT", new_voice_config.stt_provider)
-    elif hasattr(agent, "stt") and agent.stt:
-        # Just update STT options (language only)
-        updates = {}
-        language_in = config.get("stt_language")
-        if language_in:
-            updates["language"] = language_in
-        stt = primary_of(agent.stt)
-        if updates and hasattr(stt, "update_options"):
-            stt.update_options(**updates)
-            # Write back, exactly as `_update_tts_options` does above. This
-            # branch pushed the language to the live STT and stopped there, so
-            # the next rebuild reconstructed STT from `kwami_config.voice` and
-            # put the session back into the old language. The TTS sibling ten
-            # lines up always did this; the two were meant to match.
-            #
-            # `language_in` is necessarily truthy here -- it is the only thing
-            # that puts anything in `updates` -- so no second guard.
-            agent.kwami_config.voice.stt_language = language_in
-            logger.info("Updated STT options: %s", updates)
 
 
 async def update_llm(

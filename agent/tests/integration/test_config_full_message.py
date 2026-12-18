@@ -373,20 +373,23 @@ async def test_a_provider_is_detected_from_the_model_alone(captured, create_agen
     assert captured["config"].voice.tts_provider == "cartesia"
 
 
-async def test_a_speed_change_rebuilds_for_providers_that_need_it(
-    captured, create_agent_fn
-) -> None:
-    """ElevenLabs and Rime cannot take a live speed update, so the agent has to
-    be rebuilt rather than silently ignoring the change."""
+async def test_only_taking_the_fine_settings_away_rebuilds(create_agent_fn, captured) -> None:
+    """No engine goes back live to the settings the voice itself has."""
     agent = FakeAgent()
-    agent.kwami_config.voice.tts_provider = "elevenlabs"
-    agent.kwami_config.voice.tts_speed = 1.0
+    agent.kwami_config.voice.tts_provider = "cartesia"
     state = SessionState()
     state.current_agent = agent
 
-    await update_voice(FakeSession(), state, agent, {"tts_speed": 1.4}, None, create_agent_fn)
+    async def send(tuning: dict) -> None:
+        config = {"tts_tuning": tuning}
+        await update_voice(FakeSession(), state, agent, config, None, create_agent_fn)
 
-    assert captured["config"].voice.tts_speed == 1.4
+    await send({"cartesia": {"emotion": "calm"}})
+    assert "config" not in captured
+
+    agent.kwami_config.voice.tts_tuning = {"cartesia": {"emotion": "calm"}}
+    await send({})
+    assert captured["config"].voice.tts_tuning == {}
 
 
 async def test_an_unchanged_speed_does_not_rebuild(create_agent_fn, captured) -> None:
@@ -401,11 +404,11 @@ async def test_an_unchanged_speed_does_not_rebuild(create_agent_fn, captured) ->
     assert "config" not in captured
 
 
-async def test_a_speed_change_on_a_live_updatable_provider_does_not_rebuild(
-    create_agent_fn, captured
-) -> None:
+@pytest.mark.parametrize("provider", ["openai", "elevenlabs", "cartesia"])
+async def test_a_speed_change_does_not_rebuild(provider: str, create_agent_fn, captured) -> None:
+    """Every engine with a speaking rate takes it live (factories/tts.py)."""
     agent = FakeAgent()
-    agent.kwami_config.voice.tts_provider = "openai"
+    agent.kwami_config.voice.tts_provider = provider
     state = SessionState()
     state.current_agent = agent
 
@@ -489,13 +492,13 @@ async def test_a_full_config_ignores_a_text_model_as_the_realtime_one(
             "voice": {
                 "type": "realtime",
                 "realtimeProvider": "google",
-                "realtimeModel": "gemini-3.5-flash",
+                "realtimeModel": "gemini-3.6-flash",
             }
         },
         create_agent_fn,
     )
 
-    assert captured["config"].voice.realtime_model != "gemini-3.5-flash"
+    assert captured["config"].voice.realtime_model != "gemini-3.6-flash"
 
 
 async def test_a_text_model_never_replaces_the_realtime_model(captured, create_agent_fn) -> None:
@@ -511,7 +514,7 @@ async def test_a_text_model_never_replaces_the_realtime_model(captured, create_a
         FakeSession(),
         state,
         agent,
-        {"provider": "google", "model": "gemini-3.5-flash"},
+        {"provider": "google", "model": "gemini-3.6-flash"},
         None,
         create_agent_fn,
     )
@@ -857,7 +860,10 @@ async def test_voice_directions_arrive_bounded(captured, create_agent_fn) -> Non
         {
             "voice": {
                 "realtime": {"style": "Calma de mayordomo."},
-                "tts": {"style": "x" * (MAX_VOICE_STYLE_CHARS + 50)},
+                "tts": {
+                    "style": "x" * (MAX_VOICE_STYLE_CHARS + 50),
+                    "tuning": {"cartesia": {"volume": 9}},
+                },
             }
         },
         create_agent_fn,
@@ -866,6 +872,7 @@ async def test_voice_directions_arrive_bounded(captured, create_agent_fn) -> Non
     voice = captured["config"].voice
     assert voice.realtime_style == "Calma de mayordomo."
     assert len(voice.tts_style) == MAX_VOICE_STYLE_CHARS
+    assert voice.tts_tuning == {"cartesia": {"volume": 2.0}}
 
 
 async def test_the_first_config_marks_the_greeting_as_owed(create_agent_fn) -> None:
@@ -900,7 +907,7 @@ async def test_a_text_model_sent_as_the_realtime_one_is_ignored(
 
     with caplog.at_level(logging.WARNING):
         await run_config(
-            {"voice": {"realtime": {"provider": "google", "model": "gemini-3.5-flash"}}},
+            {"voice": {"realtime": {"provider": "google", "model": "gemini-3.6-flash"}}},
             create_agent_fn,
         )
 

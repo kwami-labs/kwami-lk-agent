@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from livekit.agents.types import NOT_GIVEN
 
 from src.domain import KwamiConfig
 from src.domain.pipelines import realtime_speaks_text, resolve_pipeline
@@ -220,7 +219,7 @@ def test_gemini_is_asked_for_text_on_hybrid_and_left_alone_otherwise(
 
 
 def test_the_realtime_model_takes_the_turns_on_hybrid_too() -> None:
-    assert agent_turn_handling("hybrid") is NOT_GIVEN
+    assert agent_turn_handling("hybrid") == {"interruption": {"enabled": True}}
 
 
 # -- the agent's own switch ----------------------------------------------------------

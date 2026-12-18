@@ -12,7 +12,9 @@ because those go through the framework.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -450,6 +452,26 @@ async def test_the_live_memory_instance_sees_the_new_settings() -> None:
     assert agent._memory.config is agent.kwami_config.memory
 
 
+async def test_a_real_memory_change_reaches_the_prompt_of_this_call() -> None:
+    class Mem:
+        config = None
+        reads = 0
+
+        async def get_context(self) -> MemoryContext:
+            self.reads += 1
+            return MemoryContext(context_block=f"block {self.reads}")
+
+    agent = KwamiAgent()
+    agent._memory = Mem()
+
+    await update_memory(agent, {"maxContextMessages": 16})
+    assert "block 1" in agent.instructions
+
+    # What the app restates on connect is not a change, and a read is billed.
+    await update_memory(agent, {"maxContextMessages": 16, "includeFacts": True})
+    assert agent._memory.reads == 1
+
+
 # =============================================================================
 # _update_tts_options
 # =============================================================================
@@ -510,14 +532,24 @@ async def test_a_speed_update_reaches_the_plugin() -> None:
     assert agent.kwami_config.voice.tts_speed == 1.25
 
 
-async def test_a_zero_speed_is_honoured() -> None:
-    """`number` is falsy-safe; a truthiness guard would read 0 as absent."""
+async def test_a_speed_the_engine_refuses_is_brought_into_its_range() -> None:
     tts = RecordingTTS()
     agent = FakeAgent(tts=tts)
 
-    await _update_tts_options(agent, {"tts_speed": 0}, None, False)
+    await _update_tts_options(agent, {"tts_speed": 9}, None, False)
 
-    assert tts.updates == [{"speed": 0}]
+    assert tts.updates == [{"speed": 4.0}]
+
+
+async def test_the_same_speed_again_is_not_sent() -> None:
+    """The app restates voice and speed on every connect; for ElevenLabs the rate
+    travels with settings that would replace the voice's own."""
+    tts = RecordingTTS()
+    agent = FakeAgent(tts=tts)
+
+    await _update_tts_options(agent, {"tts_speed": 1.0}, None, False)
+
+    assert tts.updates == []
 
 
 async def test_nothing_to_update_touches_the_plugin() -> None:
@@ -590,18 +622,61 @@ async def test_the_language_travels_with_an_stt_recreation(captured, create_agen
     assert captured["config"].voice.stt_language == "fr"
 
 
-async def test_a_language_only_change_updates_options_in_place(create_agent_fn) -> None:
-    """No provider change means no rebuild -- a rebuild would drop the session's
-    browser and pending tool calls for a language tweak."""
-    stt = RecordingSTT()
-    agent = FakeAgent(stt=stt)
+async def test_a_new_language_rebuilds_the_ear_and_the_voice(captured, create_agent_fn) -> None:
+    """Pushed onto the live STT alone, the voice went on speaking the old language,
+    and engines whose `update_options` takes none (AssemblyAI, ElevenLabs) raised."""
+    agent = FakeAgent(stt=RecordingSTT())
     state = state_with(agent)
 
     await _update_stt_if_needed(
         FakeSession(), state, agent, {"stt_language": "fr"}, None, create_agent_fn
     )
 
-    assert stt.updates == [{"language": "fr"}]
+    assert captured["config"].voice.stt_language == "fr"
+    assert captured["skip_greeting"] is True
+
+
+async def test_the_language_it_already_has_is_not_a_rebuild(captured, create_agent_fn) -> None:
+    agent = FakeAgent(stt=RecordingSTT())
+    same = agent.kwami_config.voice.stt_language
+
+    await _update_stt_if_needed(
+        FakeSession(), state_with(agent), agent, {"stt_language": same}, None, create_agent_fn
+    )
+
+    assert "config" not in captured
+
+
+async def test_changing_who_thinks_reaches_the_running_call(captured, create_agent_fn) -> None:
+    """The Voice panel sends every engine field with the pipeline it is already on.
+    Only TTS and STT were read, so the old LLM went on answering."""
+    agent = KwamiAgent()
+    voice = agent.kwami_config.voice
+    unchanged = {
+        "pipelineType": "stt-llm-tts",
+        "stt_provider": voice.stt_provider,
+        "tts_provider": voice.tts_provider,
+        "tts_voice": voice.tts_voice,
+    }
+
+    for llm in (
+        {"llm_provider": voice.llm_provider, "llm_model": voice.llm_model},
+        {"llm_provider": "anthropic", "llm_model": "anthropic/claude-haiku-5-5"},
+    ):
+        captured.clear()
+        await handle_config_update(
+            FakeSession(),
+            state_with(agent),
+            {"updateType": "pipeline", "config": {**unchanged, **llm}},
+            None,
+            create_agent_fn,
+        )
+        if llm["llm_provider"] != "anthropic":
+            assert "config" not in captured, "nothing changed, nothing to rebuild"
+
+    new = captured["config"].voice
+    assert (new.llm_provider, new.llm_model) == ("anthropic", "claude-haiku-5-5")
+    assert new.tts_provider == voice.tts_provider
 
 
 async def test_an_unchanged_stt_does_nothing(create_agent_fn) -> None:
@@ -742,3 +817,26 @@ def test_an_option_method_without_a_readable_signature_gets_everything() -> None
         def __call__(self, **kwargs: Any) -> None: ...
 
     assert _supported_options(Opaque(), {"speed": 1}) == ({"speed": 1}, set())
+
+
+async def test_a_key_changed_in_the_app_is_read_again(monkeypatch) -> None:
+    bridge = SimpleNamespace(refresh_user_keys=AsyncMock())
+    agent = KwamiAgent()
+    monkeypatch.setattr(agent, "_bridge", lambda: bridge)
+    message = {"type": "config_update", "updateType": "provider_keys", "config": {}}
+    await handle_config_update(FakeSession(), state_with(agent), message, None, None)  # type: ignore[arg-type]
+    bridge.refresh_user_keys.assert_awaited_once()
+
+
+async def test_fine_settings_reach_the_running_voice() -> None:
+    tts = RecordingTTS()
+    agent = FakeAgent(tts=tts)
+    agent.kwami_config.voice.tts_provider = "cartesia"
+    agent.kwami_config.voice.tts_voice = "v_ZMPWZvfoRpsC"
+    calm = {"cartesia": {"emotion": "calm"}}
+
+    await _update_tts_options(agent, {"tts_tuning": calm}, None, False)
+    await _update_tts_options(agent, {"tts_tuning": calm}, None, False)
+
+    assert tts.updates == [{"extra_kwargs": {"speed": 1.0, "emotion": "calm"}}], "once"
+    assert agent.kwami_config.voice.tts_tuning == calm

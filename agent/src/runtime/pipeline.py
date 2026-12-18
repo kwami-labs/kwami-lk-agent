@@ -71,6 +71,7 @@ def create_agent_from_config(
             memory=memory,
             llm=create_realtime_model(voice_config),
             skip_greeting=skip_greeting,
+            turn_handling=agent_turn_handling(voice_config.pipeline_type),
         )
 
     if voice_config.pipeline_type == HYBRID_PIPELINE:
@@ -88,6 +89,7 @@ def create_agent_from_config(
             llm=create_realtime_model(voice_config),
             tts=with_tts_fallback(create_tts(voice_config), voice_config, create_tts),
             skip_greeting=skip_greeting,
+            turn_handling=agent_turn_handling(voice_config.pipeline_type),
         )
 
     logger.info(
