@@ -326,7 +326,7 @@ async def test_gemini_grounds_on_google_and_counts_its_searches(fake_genai) -> N
             ),
         ],
     )
-    answer = await run_gemini("g", "gemini-flash", "gemini-3.5-flash", _request())
+    answer = await run_gemini("g", "gemini-flash", "gemini-3.6-flash", _request())
 
     config = fake_genai.calls[0]["config"]
     assert config.tools[0].google_search is not None
@@ -335,14 +335,14 @@ async def test_gemini_grounds_on_google_and_counts_its_searches(fake_genai) -> N
     assert answer.searches == 2
     assert answer.sources == ["Kitco", "https://b"]
     assert answer.cost_usd == pytest.approx(
-        token_cost("google", "gemini-3.5-flash", 1000, 500) + search_cost("google", 2)
+        token_cost("google", "gemini-3.6-flash", 1000, 500) + search_cost("google", 2)
     )
 
 
 async def test_gemini_without_search_and_without_text(fake_genai) -> None:
     fake_genai.reply = _gemini_reply(None, None)
     answer = await run_gemini(
-        "g", "gemini-flash", "gemini-3.5-flash", _request(native_search=False)
+        "g", "gemini-flash", "gemini-3.6-flash", _request(native_search=False)
     )
     assert fake_genai.calls[0]["config"].tools is None
     assert not answer.ok and answer.text == "Sin contenido."
@@ -364,7 +364,7 @@ class _GenaiError(Exception):
 )
 async def test_gemini_failures_become_sentences(fake_genai, code, said) -> None:
     fake_genai.reply = _GenaiError(code)
-    answer = await run_gemini("g", "gemini-flash", "gemini-3.5-flash", _request())
+    answer = await run_gemini("g", "gemini-flash", "gemini-3.6-flash", _request())
     assert not answer.ok
     assert said in answer.text
     # Only a spent quota rests the model (bridge.py); an outage is retried.
@@ -527,7 +527,7 @@ async def test_openai_says_when_the_provider_itself_failed(
 )
 async def test_gemini_says_when_the_provider_itself_failed(fake_genai, code, down) -> None:
     fake_genai.reply = _GenaiError(code)
-    answer = await run_gemini("g", "gemini-flash", "gemini-3.5-flash", _request())
+    answer = await run_gemini("g", "gemini-flash", "gemini-3.6-flash", _request())
     assert answer.provider_down is down
 
 
@@ -561,7 +561,7 @@ async def test_cached_tokens_are_billed_at_their_own_rates(fake_anthropic) -> No
 )
 async def test_gemini_3_thinks_as_hard_as_the_task(fake_genai, difficulty, level) -> None:
     fake_genai.reply = _gemini_reply("hola", None)
-    await run_gemini("g", "gemini-flash", "gemini-3.5-flash", _request(difficulty=difficulty))
+    await run_gemini("g", "gemini-flash", "gemini-3.6-flash", _request(difficulty=difficulty))
     thinking = fake_genai.calls[0]["config"].thinking_config
     assert thinking.thinking_level.value == level
 
@@ -589,3 +589,49 @@ async def test_grok_is_sent_no_reasoning_effort(fake_openai) -> None:
     fake_openai.script = [_response([], text="hola")]
     await run_xai("x", "grok", "grok-5", _request(difficulty="hard"))
     assert fake_openai.calls[0]["reasoning"] is openai.omit
+
+
+def _spent_error(cls: type[Exception], status: int, url: str, text: str) -> Exception:
+    request = httpx.Request("POST", url)
+    return cls(text, response=httpx.Response(status, request=request), body=None)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _spent_error(
+            anthropic.BadRequestError,
+            400,
+            "https://api.anthropic.com",
+            "Your credit balance is too low to access the Anthropic API",
+        ),
+        _spent_error(
+            anthropic.RateLimitError, 429, "https://api.anthropic.com", "credit balance is too low"
+        ),
+    ],
+)
+async def test_anthropic_with_no_money_says_so(fake_anthropic, error) -> None:
+    fake_anthropic.script = [error]
+    answer = await run_anthropic("k", "h", "claude-haiku-5-5", _request())
+    assert answer.out_of_credit and answer.provider_down
+    assert "Anthropic no tiene saldo" in answer.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _spent_error(openai.RateLimitError, 429, "https://api.openai.com", "insufficient_quota"),
+        _spent_error(openai.APIStatusError, 402, "https://api.openai.com", "Payment Required"),
+    ],
+)
+async def test_openai_with_no_money_says_so(fake_openai, error) -> None:
+    fake_openai.script = [error]
+    answer = await run_openai("o", "gpt", "gpt-5.2", _request())
+    assert answer.out_of_credit
+    assert "OpenAI no tiene saldo" in answer.text
+
+
+async def test_gemini_with_no_money_says_so(fake_genai) -> None:
+    fake_genai.reply = _GenaiError(402)
+    answer = await run_gemini("g", "gemini-flash", "gemini-3.8-flash", _request())
+    assert answer.out_of_credit and "Google no tiene saldo" in answer.text

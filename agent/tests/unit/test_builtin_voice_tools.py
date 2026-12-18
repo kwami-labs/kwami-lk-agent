@@ -173,13 +173,27 @@ async def test_speed_is_clamped_to_what_providers_accept(requested: float, expec
     assert tts.updates == [{"speed": expected}]
 
 
-async def test_elevenlabs_has_no_speed_and_says_so() -> None:
-    tts = FakeTTS(provider="elevenlabs", model="eleven_flash_v2_5")
+async def test_each_engine_gets_the_speed_the_way_it_takes_it(monkeypatch) -> None:
+    """The default voice was sent a `speed` it has no argument for, and ElevenLabs none."""
+    monkeypatch.setenv("ELEVEN_API_KEY", "test")
+    asked: dict[str, list[dict[str, Any]]] = {}
+    for provider, voice in (("cartesia", "v_ZMPWZvfoRpsC"), ("elevenlabs", "cgSgspJ2msm6clMCkdW9")):
+        tools = _standard(FakeTTS(provider=provider))
+        tools.kwami_config.voice.tts_provider = provider
+        tools.kwami_config.voice.tts_voice = voice
+        assert "faster" in (await tools.change_speaking_speed(None, 1.3)) or provider != "cartesia"
+        asked[provider] = tools.session.tts.updates
 
-    result = await _standard(tts).change_speaking_speed(None, 1.5)
+    assert asked["cartesia"] == [{"extra_kwargs": {"speed": 1.3}}]
+    assert asked["elevenlabs"][0]["voice_settings"].speed == 1.2, "its own limit"
 
-    assert "not supported" in result
-    assert tts.updates == [], "sent an option the provider does not have"
+
+async def test_a_voice_with_no_speed_says_so() -> None:
+    tools = _standard()
+    tools.kwami_config.voice.tts_provider = "gemini"
+
+    assert "not supported" in await tools.change_speaking_speed(None, 1.5)
+    assert tools.session.tts.updates == [], "sent an option the provider does not have"
 
 
 @pytest.mark.parametrize(

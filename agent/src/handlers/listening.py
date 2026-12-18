@@ -18,6 +18,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from ..domain import KwamiVoiceConfig, boolean, integer, number, section, text
+from ..factories.fallback import primary_of
+from ..factories.stt import update_keyterms
 from ..factories.vad import create_vad
 from ..runtime.turn_taking import endpointing_for, turn_detection_for
 from ..utils.logging import get_logger
@@ -229,5 +231,7 @@ def _apply_to_session(
 
     if changed & _VAD and agent is not None and hasattr(agent, "update_options"):
         agent.update_options(vad=create_vad(voice, prewarmed=prewarmed_vad))
+    if "stt_keyterms" in changed:
+        update_keyterms(primary_of(getattr(agent, "stt", None)), voice)
     if changed & _NOISE:
         logger.info("Noise cancellation change applies from the next microphone track")

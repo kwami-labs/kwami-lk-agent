@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from ..domain.models import current_model
+
 Provider = Literal[
     "anthropic", "google", "openai", "xai", "openrouter", "groq", "deepseek", "mistral", "local"
 ]
@@ -229,7 +231,7 @@ def default_models() -> list[BrainModel]:
             "claude-opus", "anthropic", "claude-opus-5-5", "expert", "Claude Opus 5.5", council=True
         ),
         BrainModel(
-            "gemini-flash", "google", "gemini-3.5-flash", "search", "Gemini 3.5 Flash", council=True
+            "gemini-flash", "google", "gemini-3.6-flash", "search", "Gemini 3.6 Flash", council=True
         ),
         BrainModel("claude-code", "local", "claude-sonnet-5-5", "code", "Claude Code (local)"),
     ]
@@ -281,7 +283,7 @@ def _parse_model(raw: Any) -> BrainModel | None:
     return BrainModel(
         id=str(model_id)[:64],
         provider=cast(Provider, provider),
-        model=model[:96],
+        model=current_model(provider, model[:96]),
         role=roles[0],
         label=label[:64],
         enabled=raw.get("enabled", True) is not False,
@@ -342,7 +344,7 @@ def parse_brain(data: Any) -> BrainConfig:
     )
     config.search = _choice(data.get("search"), ("native", "tavily", "both"), config.search)
     config.monthly_budget_usd = _number(
-        data.get("monthlyBudgetUsd"), config.monthly_budget_usd, 0.0, 10_000.0
+        data.get("monthlyBudgetUsd"), config.monthly_budget_usd, 0.0, HARD_MONTHLY_CAP_USD
     )
     config.budget_policy = _choice(
         data.get("budgetPolicy"), ("inform", "downgrade", "stop"), config.budget_policy

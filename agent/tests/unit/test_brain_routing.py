@@ -75,7 +75,8 @@ def test_every_option_is_read_and_clamped() -> None:
     assert config.routing == "manual"
     assert config.default_model == ("gpt" * 40)[:64]
     assert (config.council, config.search) == ("research", "tavily")
-    assert config.monthly_budget_usd == 10_000.0
+    # Never past the ceiling that stops the work anyway (HARD_MONTHLY_CAP_USD).
+    assert config.monthly_budget_usd == 150.0
     assert (config.budget_policy, config.delivery, config.on_hangup) == (
         "stop",
         "interrupt",

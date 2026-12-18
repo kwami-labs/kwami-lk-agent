@@ -13,13 +13,12 @@ conversation; the app's Enhancements panel overrides them per session
 
 * **Endpointing, dynamic.** The floor is learned from the user's own pauses, so
   a speaker who stops mid-sentence ("pues... a ver...") is not cut off, and one
-  who answers in two words is not kept waiting. It starts at 0.8 s and never
-  waits past 4 s: at 0.4 s real turns were cut mid-sentence and answered in pieces
-  (2026-11-02), and a pause costs far less than an answer to half a question.
-  `runtime/turn_gate.py` holds a turn whose words say it has not finished.
+  who answers in two words is not kept waiting. It starts at 0.5 s and never
+  waits past 2.5 s: `runtime/turn_gate.py` holds a turn whose words say it has not
+  finished, which is what cut real turns into pieces at 0.4 s (2026-11-02).
 * **Preemptive generation.** The LLM starts on the interim transcript while the
-  turn detector decides; only text is generated early. TTS waits for the
-  confirmed turn, so a discarded guess costs tokens, never synthesized audio.
+  turn detector decides, and the voice speaks that early answer too: it plays the
+  moment the turn is confirmed. A discarded guess costs its tokens and its audio.
 * **Interruptions, adaptive.** LiveKit's barge-in model tells "sí, sí" and a
   cough from a real interruption. It is on by default only on hosted workers,
   so it is asked for explicitly -- per agent, and only on the standard
@@ -40,7 +39,6 @@ from typing import Any
 
 from livekit import rtc
 from livekit.agents import inference
-from livekit.agents.types import NOT_GIVEN
 from livekit.agents.voice.room_io.types import NoiseCancellationParams
 from livekit.agents.voice.turn import TurnHandlingOptions
 
@@ -65,8 +63,8 @@ ENDPOINTING_MAX_DELAY = _DEFAULTS.max_endpointing_delay
 #: Speech shorter than this does not interrupt the agent.
 INTERRUPTION_MIN_DURATION = _DEFAULTS.min_interruption_duration
 #: Silence after an interruption before it counts as a false one and the agent
-#: picks up where it was.
-FALSE_INTERRUPTION_TIMEOUT = 1.5
+#: picks up where it was. At 1.5 s a cough left a second and a half of silence.
+FALSE_INTERRUPTION_TIMEOUT = 1.0
 #: Longer turns are likely to change before they end; no early generation.
 PREEMPTIVE_MAX_SPEECH = 8.0
 
@@ -101,7 +99,7 @@ def session_turn_handling(voice: KwamiVoiceConfig | None = None) -> TurnHandling
         },
         preemptive_generation={
             "enabled": voice.preemptive_generation,
-            "preemptive_tts": False,
+            "preemptive_tts": True,
             "max_speech_duration": PREEMPTIVE_MAX_SPEECH,
         },
     )
@@ -110,10 +108,13 @@ def session_turn_handling(voice: KwamiVoiceConfig | None = None) -> TurnHandling
 def agent_turn_handling(pipeline_type: str) -> Any:
     """Per-agent overrides: adaptive interruptions on the standard pipeline.
 
-    A realtime model takes the turns itself, on the hybrid pipeline too.
+    A realtime model takes the turns itself, on the hybrid pipeline too, and is built
+    with the user's interruption setting (factories/realtime.py). The framework refuses to
+    start an agent whose session says "no interruptions" over a model that takes its own
+    turns, so with that toggle off a Live call never answered: here it is always on.
     """
     if pipeline_type in REALTIME_MODEL_PIPELINES:
-        return NOT_GIVEN
+        return TurnHandlingOptions(interruption={"enabled": True})
     return TurnHandlingOptions(interruption={"mode": "adaptive"})
 
 

@@ -33,7 +33,7 @@ async def test_the_session_takes_the_spanish_tuning() -> None:
     assert endpointing["max_delay"] == ENDPOINTING_MAX_DELAY
     preemptive = options.preemptive_generation
     assert preemptive["enabled"] is True
-    assert preemptive["preemptive_tts"] is False, "a discarded guess must not cost audio"
+    assert preemptive["preemptive_tts"] is True, "the early answer is ready when the turn ends"
     assert options.interruption["resume_false_interruption"] is True
 
 
@@ -41,9 +41,11 @@ def test_adaptive_interruptions_on_the_standard_pipeline_only() -> None:
     standard = KwamiAgent(KwamiConfig(), turn_handling=agent_turn_handling("standard"))
     assert standard.interruption_detection == "adaptive"
 
-    assert agent_turn_handling("realtime") is NOT_GIVEN
     realtime = KwamiAgent(KwamiConfig(), turn_handling=agent_turn_handling("realtime"))
     assert realtime.interruption_detection is NOT_GIVEN
+    # The framework refuses to start a Live agent under "no interruptions"; the model
+    # itself is told (factories/realtime.py).
+    assert realtime.allow_interruptions is True
 
 
 # =============================================================================

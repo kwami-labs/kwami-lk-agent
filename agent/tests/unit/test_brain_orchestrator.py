@@ -32,7 +32,7 @@ def fake_anthropic(monkeypatch: pytest.MonkeyPatch) -> type[FakeAnthropic]:
 
 OPUS = BrainModel("claude-opus", "anthropic", "claude-opus-5-5", "expert", "Claude Opus 5.5")
 HAIKU = BrainModel("claude-haiku", "anthropic", "claude-haiku-5-5", "fast", "Claude Haiku 5.5")
-FLASH = BrainModel("gemini-flash", "google", "gemini-3.5-flash", "search", "Gemini 3.5 Flash")
+FLASH = BrainModel("gemini-flash", "google", "gemini-3.6-flash", "search", "Gemini 3.6 Flash")
 DEEP = BrainModel("deepseek", "deepseek", "deepseek-chat", "standard", "DeepSeek")
 
 
@@ -470,9 +470,9 @@ def test_the_director_reads_what_the_user_asked_of_each_worker() -> None:
     briefed = BrainModel(
         "gemini-flash",
         "google",
-        "gemini-3.5-flash",
+        "gemini-3.6-flash",
         "search",
-        "Gemini 3.5 Flash",
+        "Gemini 3.6 Flash",
         instructions="Cita  siempre\nla fuente.",
     )
     text = describe_workers([briefed, HAIKU], _searches)

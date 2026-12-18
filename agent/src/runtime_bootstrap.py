@@ -121,7 +121,7 @@ def build_bootstrap_payload(kwami_row: dict[str, Any]) -> dict[str, Any]:
                 },
                 "llm": {
                     "provider": llm.get("provider") or "openai",
-                    "model": llm.get("model") or "gpt-4o-mini",
+                    "model": llm.get("model") or "gpt-6-luna",
                     "temperature": llm.get("temperature") or 0.7,
                     "maxTokens": llm.get("maxTokens") or 1024,
                 },

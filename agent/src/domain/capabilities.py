@@ -198,11 +198,17 @@ CAPABILITIES: tuple[Capability, ...] = (
             {
                 "send_sms",
                 "send_whatsapp_message",
+                "read_messages",
                 "place_call",
                 "list_phone_channels",
                 "search_phone_numbers",
             }
         ),
+        guidance="",
+    ),
+    Capability(
+        name="connected_apps",
+        requires=frozenset({"look_up_app_tools", "use_app_tool"}),
         guidance="",
     ),
     Capability(

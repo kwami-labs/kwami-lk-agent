@@ -12,6 +12,7 @@ handler for the rest of the session.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -21,6 +22,7 @@ from ..domain.tool_result import was_refused
 from ..handlers import handle_config_update, handle_full_config, handle_tool_result
 from ..utils.logging import get_logger
 from .container import SyntheticRunContext
+from .voice_command import VOICE_COMMAND_UPDATES, apply_voice_command
 
 logger = get_logger("dispatch")
 
@@ -47,6 +49,25 @@ def decode_data_message(raw: Any) -> dict[str, Any] | None:
         logger.warning("Discarding data message that is not an object: %s", type(message).__name__)
         return None
     return message
+
+
+#: Topic of the text stream the app uses for a message too big for one data
+#: packet. LiveKit drops a data packet over ~15 KB without an error on either
+#: side: the full config the app sends on connect carries every app tool, so it
+#: never arrived, and each call started on the placeholder voice.
+DATA_STREAM_TOPIC = "kwami.data"
+#: Later messages wait for a stream, so one that never ends must not hold them.
+STREAM_READ_SECONDS = 10.0
+
+
+async def read_streamed_message(reader: Any) -> dict[str, Any] | None:
+    """Read a whole text stream and decode it like a data packet. Never raises."""
+    try:
+        text = await asyncio.wait_for(reader.read_all(), STREAM_READ_SECONDS)
+    except Exception:
+        logger.exception("Could not read a streamed data message")
+        return None
+    return decode_data_message(text)
 
 
 def route_metrics(usage_tracker: Any, metrics: Any) -> bool:
@@ -138,6 +159,10 @@ class DataMessageRouter:
             bridge = getattr(self.deps, "bridge", None)
             if bridge is not None:
                 bridge.configure(parse_brain(message.get("config")))
+            return
+        if message.get("updateType") in VOICE_COMMAND_UPDATES:
+            # These belong to the session: no rebuild, no lock.
+            apply_voice_command(self.session, message.get("updateType"), message.get("config"))
             return
         self.state.spawn(
             self.state.run_serialized(

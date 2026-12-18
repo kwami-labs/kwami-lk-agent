@@ -54,6 +54,12 @@ KEEP_LONGEST: frozenset[str] = frozenset(
         # How Jarvis shows what it works on in its own interface (2026-11-16): a
         # report, a video, a page. Without it every result is only spoken.
         "show_on_screen",
+        # The prompt explains these two by name, and they reach every setting.
+        "list_ui_controls",
+        "set_ui_control",
+        # The only way into every app the user connected.
+        "look_up_app_tools",
+        "use_app_tool",
     }
 )
 

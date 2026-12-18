@@ -22,11 +22,14 @@ class FakeStore:
         self.reads = 0
         self.inserted: list[dict[str, Any]] = []
         self.fail_reads = False
+        self.raise_on_read = False
         self.fail_writes = False
 
     async def select(self, table: str, params: dict[str, str], *, what: str = ""):
         assert table == a.TABLE and params["user_id"] == f"eq.{USER}"
         self.reads += 1
+        if self.raise_on_read:
+            raise RuntimeError("the database is gone")
         return None if self.fail_reads else [dict(r) for r in self.rows]
 
     async def insert(self, table: str, rows: dict[str, Any], **_: Any) -> bool:
@@ -119,11 +122,37 @@ class TestDecide:
         monkeypatch.setattr(a, "CACHE_SECONDS", 0.0)
         store.fail_reads = True
         assert not (await access.decide(USER, "evil.com", "read")).allowed
+        assert (await access.decide(USER, "good.com", "account")).allowed
 
-    async def test_a_failed_first_read_leaves_the_sites_open(self) -> None:
+    @pytest.mark.parametrize("how", ["fail_reads", "raise_on_read"])
+    async def test_a_list_never_read_allows_nothing_until_it_is(self, how: str) -> None:
+        store = FakeStore()
+        setattr(store, how, True)
+        access = SiteAccess(store)
+        decision = await access.decide(USER, "a.com", "read")
+        assert not decision.allowed and decision.level == a.UNREADABLE
+        assert "could not be read" in a.refusal_words(decision, "read")
+
+        setattr(store, how, False)
+        assert (await access.decide(USER, "a.com", "read")).allowed
+
+    async def test_asking_or_listing_keeps_the_last_good_list(self) -> None:
+        """Both read the list again first; a failed read there must not lose it."""
+        store = FakeStore([_row("evil.com", "blocked")])
+        access = SiteAccess(store)
+        await access.decide(USER, "evil.com", "read")
+        store.fail_reads = True
+        assert "evil.com" in await access.summary(USER)
+        assert (await access.decide(USER, "good.com", "read")).allowed
+        assert not (await access.decide(USER, "evil.com", "read")).allowed
+
+    async def test_an_unread_list_is_not_described_as_open(self) -> None:
         store = FakeStore()
         store.fail_reads = True
-        assert (await SiteAccess(store).decide(USER, "a.com", "account")).allowed
+        access = SiteAccess(store)
+        assert await access.summary(USER) == a.UNREADABLE_WORDS
+        assert await access.request(USER, "a.com", "read", "x") == a.UNREADABLE_WORDS
+        assert store.inserted == []
 
     async def test_no_user_means_no_list(self) -> None:
         store = FakeStore([_row("*", "blocked")])
@@ -249,6 +278,17 @@ async def test_a_blocked_site_is_never_opened() -> None:
     assert session.started == []
 
 
+async def test_no_site_opens_while_the_list_cannot_be_read() -> None:
+    tools, session = _tools(active=False)
+    store = FakeStore()
+    store.fail_reads = True
+
+    result = await tools.navigate_to(_context(store), "https://bank.com")
+
+    assert was_refused(result) and "could not be read" in result
+    assert session.started == []
+
+
 async def test_a_redirect_to_a_blocked_site_leaves_the_page() -> None:
     tools, session = _tools(active=True)
     page = Page(session, "https://evil.com/landing")
@@ -309,7 +349,7 @@ async def test_a_session_without_its_address_is_not_checked() -> None:
     assert not was_refused(await tools.scroll_navigation(ctx))
 
 
-async def test_a_failing_check_does_not_stop_the_browser(monkeypatch) -> None:
+async def test_a_failing_check_refuses_the_step(monkeypatch) -> None:
     tools, session = _tools(active=True)
     Page(session, "https://a.com")
     ctx = _context(FakeStore([_row("*", "blocked")]))
@@ -318,7 +358,9 @@ async def test_a_failing_check_does_not_stop_the_browser(monkeypatch) -> None:
         raise RuntimeError("bug")
 
     monkeypatch.setattr(ctx.userdata.bridge.site_access, "decide", broken)
-    assert not was_refused(await tools.scroll_navigation(ctx))
+    refused = await tools.scroll_navigation(ctx)
+    assert was_refused(refused) and "could not be read" in refused
+    assert session.actions == []
 
 
 async def test_jarvis_can_ask_and_list_but_not_grant() -> None:

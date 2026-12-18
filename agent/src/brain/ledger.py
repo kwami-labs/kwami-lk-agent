@@ -55,9 +55,12 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-fable-5": (10.00, 50.00),
     "claude-opus-5": (5.00, 25.00),
     "claude-sonnet-5": (2.00, 10.00),
-    "gemini-3.5-flash": (0.50, 3.00),
-    "gemini-3-pro-preview": (2.00, 12.00),
+    # Half of this until 2027-01-01.
+    "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
     "gpt-5.2": (1.75, 14.00),
+    "gpt-6-luna": (0.10, 0.50),
 }
 PROVIDER_DEFAULT_PRICES: dict[str, tuple[float, float]] = {
     "anthropic": (4.00, 20.00),

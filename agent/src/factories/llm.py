@@ -14,6 +14,7 @@ from livekit.agents import inference
 from livekit.plugins import openai
 
 from ..domain import KwamiVoiceConfig
+from ..domain.models import current_model
 from ..settings import get_settings
 from ..utils.logging import get_logger
 from ..utils.provider import strip_model_prefix
@@ -31,11 +32,7 @@ groq = optional_plugin("groq")
 # OpenAI models that only accept the default temperature; others support 0..2.
 _OPENAI_TEMPERATURE_FIXED_MODELS = ("gpt-5.1", "o1-", "o3-")
 
-DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
-#: Models OpenAI has withdrawn that kwamis still have saved. Each answers 404, so the
-#: voice lost its first turn to the failover on every call (seen in production,
-#: 2026-11-02). The replacement is one production was answering on that day.
-RETIRED_OPENAI_MODELS = {"gpt-5.1-chat-latest": "gpt-4.1-mini"}
+DEFAULT_OPENAI_MODEL = "gpt-6-luna"
 #: The provider name for models served by LiveKit Inference ("google/...").
 INFERENCE_PROVIDER = "inference"
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5"
@@ -48,24 +45,35 @@ MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
 _ANTHROPIC_TEMPERATURE_MODELS = re.compile(r"^claude-(3|(opus|sonnet|haiku)-4(-[0-6])?(-\d{8})?$)")
 
 
+#: The Gemini 3 Flash models that take `minimal` thinking: 3.8 answers it with a 400
+#: (2026-12-10), so any other Gemini 3 gets `low`, the least the rest accept.
+_GEMINI_MINIMAL = re.compile(r"^gemini-3(\.[56])?-flash")
+
+
+def _safe_temperature(config: KwamiVoiceConfig) -> float:
+    """The temperature inside what the provider takes: past it every reply is a 400."""
+    top = 1.0 if (config.llm_provider or "").lower() == "anthropic" else 2.0
+    return min(max(config.llm_temperature, 0.0), top)
+
+
 def _anthropic_temperature(config: KwamiVoiceConfig, model: str) -> dict[str, float]:
     if _ANTHROPIC_TEMPERATURE_MODELS.match(model):
-        return {"temperature": config.llm_temperature}
+        return {"temperature": _safe_temperature(config)}
     return {}
 
 
-def _openai_temperature(config: KwamiVoiceConfig, model: str) -> float:
+def temperature_for(config: KwamiVoiceConfig, model: str) -> float:
     """Use temperature=1 for models that only support the default (avoids API 400).
 
     Matches on prefix, not substring: `in` matching forced temperature=1.0 on
     any model whose name merely contained "o1-", such as "llama-o1-8b".
     """
     if not model:
-        return config.llm_temperature
+        return _safe_temperature(config)
     lower = model.lower()
     if any(lower.startswith(prefix) for prefix in _OPENAI_TEMPERATURE_FIXED_MODELS):
         return 1.0
-    return config.llm_temperature
+    return _safe_temperature(config)
 
 
 def _openai_llm(config: KwamiVoiceConfig, model: str, **kwargs):
@@ -77,7 +85,7 @@ def _openai_llm(config: KwamiVoiceConfig, model: str, **kwargs):
     """
     return openai.LLM(
         model=model,
-        temperature=_openai_temperature(config, model),
+        temperature=temperature_for(config, model),
         max_completion_tokens=config.llm_max_tokens,
         **{**config.key_for("OPENAI_API_KEY"), **kwargs},
     )
@@ -102,30 +110,40 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
         # does not apply (measured 0.69 s to the first token, 2026-10-20).
         if not model or "/" not in model:
             return None
-        return inference.LLM(model=model, extra_kwargs={"temperature": config.llm_temperature})
+        return inference.LLM(model=model, extra_kwargs={"temperature": _safe_temperature(config)})
+
+    replacement = current_model(provider, model)
+    if replacement != model:
+        logger.warning("%s withdrew %s; using %s instead", provider, model, replacement)
+        model = replacement
 
     if provider == "openai":
-        replacement = RETIRED_OPENAI_MODELS.get(model)
-        if replacement:
-            logger.warning("OpenAI withdrew %s; using %s instead", model, replacement)
-        return _openai_llm(config, replacement or model or DEFAULT_OPENAI_MODEL)
+        return _openai_llm(config, model or DEFAULT_OPENAI_MODEL)
 
     if provider == "google":
         if google is None:
             return None
-        model = model or "gemini-2.0-flash"
+        model = model or "gemini-3.5-flash-lite"
         # The voice LLM talks and delegates (brain/); deep reasoning is the
         # brain's job. Gemini 3 thinks by default, which measured 7.3 s for a
         # one-sentence spoken reply (2026-10-09), so it is turned down to the
         # minimum here. Older models take a token budget instead of a level.
         thinking: dict[str, str] = (
-            {"thinking_level": "minimal"} if model.startswith("gemini-3") else {}
+            {"thinking_level": "minimal" if _GEMINI_MINIMAL.match(model) else "low"}
+            if model.startswith("gemini-3")
+            else {}
         )
         return google.LLM(
             model=model,
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
             **config.key_for("GOOGLE_API_KEY"),
-            **({"thinking_config": thinking} if thinking else {}),
+            # A model that thinks freely spends this same limit thinking and can end the
+            # turn with nothing said, so only the ones turned down above get it.
+            **(
+                {"thinking_config": thinking, "max_output_tokens": config.llm_max_tokens}
+                if thinking
+                else {}
+            ),
         )
 
     if provider == "anthropic":
@@ -144,6 +162,7 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
             # of what it sends: read from cache, they cost a tenth and arrive sooner.
             caching="ephemeral",
             _strict_tool_schema=False,
+            max_tokens=config.llm_max_tokens,
             **config.key_for("ANTHROPIC_API_KEY"),
             **_anthropic_temperature(config, model),
         )
@@ -157,14 +176,14 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
         # (listed 2026-10-18).
         return groq.LLM(
             model=model or "openai/gpt-oss-120b",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
             **config.key_for("GROQ_API_KEY"),
         )
 
     if provider == "deepseek":
         return openai.LLM.with_deepseek(
-            model=model or "deepseek-chat",
-            temperature=config.llm_temperature,
+            model=model or "deepseek-flash",
+            temperature=_safe_temperature(config),
             **config.key_for("DEEPSEEK_API_KEY"),
         )
 
@@ -186,13 +205,13 @@ def _build(config: KwamiVoiceConfig, provider: str, model: str):
     if provider == "cerebras":
         return openai.LLM.with_cerebras(
             model=model or "llama3.1-70b",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
         )
 
     if provider == "ollama":
         return openai.LLM.with_ollama(
             model=model or "llama3.2",
-            temperature=config.llm_temperature,
+            temperature=_safe_temperature(config),
         )
 
     return None

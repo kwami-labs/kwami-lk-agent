@@ -37,6 +37,43 @@ def test_an_explicit_system_prompt_replaces_the_generated_opening() -> None:
     assert "You are Ada" not in prompt
 
 
+KAYA = "You are Kaya, a warm and friendly AI companion."
+
+
+def test_a_rename_and_a_personality_reach_the_model_over_a_presets_text() -> None:
+    """Every preset ships a system prompt, which used to hide both fields."""
+    prompt = build_system_prompt(soul(name="Luna", personality="Dry and terse", system_prompt=KAYA))
+    assert prompt.startswith(
+        f"{KAYA}\nYour name is Luna, whatever name the text above gives you.\n"
+        "Personality: Dry and terse\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"name": "kaya", "personality": "a warm and friendly AI companion"},
+        # Never set by the user: the defaults must not argue with their own text.
+        {},
+    ],
+)
+def test_what_the_text_says_or_nobody_set_is_not_repeated(said: dict) -> None:
+    prompt = build_system_prompt(soul(system_prompt=KAYA, **said))
+    assert "Your name is" not in prompt
+    assert "Personality:" not in prompt
+
+
+def test_a_name_inside_another_word_is_not_the_name() -> None:
+    prompt = build_system_prompt(soul(name="Al", system_prompt="You are always calm."))
+    assert "Your name is Al," in prompt
+
+
+def test_blank_fields_add_nothing() -> None:
+    prompt = build_system_prompt(soul(name=" ", personality="", system_prompt=KAYA))
+    assert "Your name is" not in prompt
+    assert "Personality:" not in prompt
+
+
 # -- soul sections ----------------------------------------------------------
 
 

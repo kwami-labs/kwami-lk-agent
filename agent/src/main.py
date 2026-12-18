@@ -3,6 +3,7 @@
 import asyncio
 import importlib
 from pathlib import Path
+from typing import Any
 
 from .envfile import load_env_file
 
@@ -18,12 +19,14 @@ from livekit.agents import (
     cli,
     room_io,
 )
+from livekit.agents.voice.agent_session import DEFAULT_TTS_TEXT_TRANSFORMS
 from livekit.agents.worker import ServerEnvOption
 
 from .adapters.publisher import LiveKitRoomPublisher
 from .brain import Bridge
 from .brain.cloud import cloud_worker
 from .factories.audio import prewarm_resampler
+from .factories.tts import session_language
 from .factories.vad import prewarm_vad
 from .health import heartbeat_path, run_heartbeat, write_heartbeat
 from .runtime import (
@@ -37,6 +40,7 @@ from .runtime import (
 from .runtime.action_feed import ActionFeed
 from .runtime.away import USER_AWAY_SECONDS, PhoneAwayWatcher
 from .runtime.defaults import placeholder_config
+from .runtime.dispatch import DATA_STREAM_TOPIC, read_streamed_message
 from .runtime.pipeline import create_agent_from_config
 from .runtime.recovery import install_realtime_rescue
 from .runtime.sip_call import owner_in_room, owner_on_call
@@ -55,6 +59,7 @@ from .utils.logging import (
     session_context,
 )
 from .utils.room import is_agent_participant, resolve_user_identity
+from .utils.spoken import spoken_transform
 
 logger = get_logger()
 
@@ -262,11 +267,18 @@ async def _run_session(ctx: JobContext) -> None:
         keys=settings.provider_keys, tavily_key=settings.tavily_api_key, settings=settings
     )
     _bridges[ctx.room.name] = deps.bridge
+
     # Turn-taking tuned for Spanish: multilingual end-of-turn detection,
     # learned endpointing and early LLM generation (runtime/turn_taking.py).
+    def reply_language() -> str:
+        agent = state.current_agent
+        return session_language(agent.kwami_config.voice) if agent is not None else ""
+
     session = AgentSession(
         userdata=deps,
         turn_handling=session_turn_handling(),
+        # Hours, figures and links read as a person says them (utils/spoken.py).
+        tts_text_transforms=[*DEFAULT_TTS_TEXT_TRANSFORMS, spoken_transform(reply_language)],
         # When the user counts as away; the phone hang-up below acts on it.
         user_away_timeout=USER_AWAY_SECONDS,
     )
@@ -335,16 +347,45 @@ async def _run_session(ctx: JobContext) -> None:
 
     state.user_keys_ready = deps.bridge.keys_ready
 
-    def handle_data(data: rtc.DataPacket) -> None:
-        message = decode_data_message(data.data)
-        if message is None:
-            return
+    def route(message: dict[str, Any]) -> None:
         try:
             router.handle(message)
         except Exception:
             logger.exception("Error handling data message")
 
+    # Messages are handled in the order the app sent them. One too big for a data
+    # packet comes as a text stream (DATA_STREAM_TOPIC) and takes a moment to read,
+    # so what arrives meanwhile waits: an update handled before the full config
+    # would be overwritten by the older values in it.
+    inbox: asyncio.Queue[Any] = asyncio.Queue()
+    reading: set[asyncio.Task[None]] = set()
+
+    async def drain_inbox() -> None:
+        while not inbox.empty():
+            item = inbox.get_nowait()
+            message = item if isinstance(item, dict) else await read_streamed_message(item)
+            if message is not None:
+                route(message)
+        # Here and not when the task is done: a message between the two was left unread.
+        reading.clear()
+
+    def handle_data(data: rtc.DataPacket) -> None:
+        message = decode_data_message(data.data)
+        if message is None:
+            return
+        if reading:
+            inbox.put_nowait(message)
+        else:
+            route(message)
+
+    def handle_stream(reader: Any, _sender: str) -> None:
+        inbox.put_nowait(reader)
+        if not reading:
+            task = asyncio.ensure_future(drain_inbox())
+            reading.add(task)
+
     ctx.room.on("data_received", handle_data)
+    ctx.room.register_text_stream_handler(DATA_STREAM_TOPIC, handle_stream)
 
     # Register cleanup for when the session ends
     ctx.add_shutdown_callback(state.cleanup)
@@ -418,6 +459,8 @@ async def _run_session(ctx: JobContext) -> None:
         lambda: bool(
             state.current_agent is not None
             and state.current_agent.kwami_config.voice.thinking_sound
+            # Answers shown on screen only (runtime/voice_command.py): no sound either.
+            and session.output.audio_enabled
         )
     )
     thinking_sound.attach(ctx.room, session)

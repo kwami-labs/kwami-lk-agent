@@ -306,12 +306,6 @@ class OpenAIModels:
     TTS_1_HD = "tts-1-hd"
     GPT_4O_MINI_TTS = "gpt-4o-mini-tts"
 
-    WHISPER_1 = "whisper-1"
-    WHISPER_LARGE_V3 = "whisper-large-v3"
-
-    GPT_4O = "gpt-4o"
-    GPT_4O_MINI = "gpt-4o-mini"
-
     ALL_TTS = {TTS_1, TTS_1_HD, GPT_4O_MINI_TTS}
 
 

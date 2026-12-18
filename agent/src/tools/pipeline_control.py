@@ -43,6 +43,7 @@ from ..runtime.reconfigure import (
     STANDARD_PIPELINE,
     reconfigurator_from_context,
 )
+from ..runtime.voice_report import voice_report
 from ..utils.logging import get_logger
 
 logger = get_logger("pipeline_control")
@@ -340,6 +341,8 @@ class PipelineControlMixin:
         built = _built_model_name(self)
         if built:
             status["running"]["model"] = built
+        # Which member of each stage's fallback chain is serving, with its voice.
+        status["running_now"] = voice_report(self)
         return status
 
     @function_tool()

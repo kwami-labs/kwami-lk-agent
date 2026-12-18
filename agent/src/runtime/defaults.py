@@ -3,7 +3,7 @@
 The agent starts every job on a placeholder and replaces it when the app sends
 its config. Without the app (the LiveKit Console, a phone call) the placeholder
 is the agent the user talks to, and the built-in default is Deepgram nova-2,
-gpt-4o-mini and OpenAI's "nova", in English: not Jarvis.
+gpt-6-luna and OpenAI's "nova", in English: not Jarvis.
 
 Two layers, each optional, over the built-in default:
 
@@ -19,7 +19,7 @@ session gets an agent.
 
 A provider given without a model (or a TTS provider without a voice) clears the
 old one, so the factory picks that provider's default instead of inheriting,
-say, OpenAI's "gpt-4o-mini" for Groq.
+say, OpenAI's "gpt-6-luna" for Groq.
 """
 
 from __future__ import annotations

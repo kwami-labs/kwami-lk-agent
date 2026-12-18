@@ -2,7 +2,7 @@
 
 import unittest
 
-from src.constants import LLMProviders, OpenAIModels, STTProviders, TTSProviders
+from src.constants import LLMProviders, STTProviders, TTSProviders
 from src.domain import KwamiConfig, get_preset_config
 
 
@@ -34,11 +34,11 @@ class TestKwamiConfig(unittest.TestCase):
         # Balanced preset
         balanced_config = get_preset_config("balanced")
         self.assertEqual(balanced_config.llm_provider, LLMProviders.OPENAI)
-        self.assertEqual(balanced_config.llm_model, OpenAIModels.GPT_4O_MINI)
+        self.assertEqual(balanced_config.llm_model, "gpt-6-luna")
 
         # Quality preset
         quality_config = get_preset_config("quality")
-        self.assertEqual(quality_config.llm_model, OpenAIModels.GPT_4O)
+        self.assertEqual(quality_config.llm_model, "gpt-6-luna")
         self.assertEqual(quality_config.tts_provider, TTSProviders.ELEVENLABS)
 
         # Realtime preset

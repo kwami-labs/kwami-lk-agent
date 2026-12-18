@@ -145,7 +145,7 @@ class KwamiMemory:
 
         Read from the config each time: a live config update changes the knob.
         """
-        return budget_for(self.config.max_context_messages)
+        return budget_for(self.config.max_context_messages, self.config.include_facts)
 
     def set_usage_tracker(self, usage_tracker) -> None:
         """Attach the shared session usage tracker."""

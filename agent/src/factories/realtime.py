@@ -16,6 +16,7 @@ from livekit.plugins import openai
 
 from ..constants import resolve_realtime_voice
 from ..domain import KwamiVoiceConfig
+from ..domain.models import current_model
 from ..domain.pipelines import HYBRID_PIPELINE
 from ..settings import get_settings
 from ..utils.logging import get_logger
@@ -39,7 +40,7 @@ google = optional_plugin("google")
 
 logger = get_logger("factories")
 
-DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime"
+DEFAULT_OPENAI_REALTIME_MODEL = "gpt-realtime-2.1"
 DEFAULT_OPENAI_REALTIME_VOICE = "marin"
 DEFAULT_GOOGLE_REALTIME_MODEL = "gemini-3.8-live"
 DEFAULT_GOOGLE_REALTIME_VOICE = "Charon"
@@ -98,6 +99,22 @@ def _server_vad(config: KwamiVoiceConfig):
         eagerness="auto",
         create_response=True,
         interrupt_response=config.allow_interruptions,
+    )
+
+
+#: Gemini Live keeps every second of the call's audio in its context and bills
+#: it again as input on every reply, so a long call grew dearer by the minute
+#: (and stopped at Live's 15-minute audio limit). Past `trigger` tokens the
+#: oldest turns slide out down to `target`: about 16 and 8 minutes of audio.
+GEMINI_CONTEXT_TRIGGER_TOKENS = 32_000
+GEMINI_CONTEXT_TARGET_TOKENS = 16_000
+
+
+def _gemini_context_window() -> Any:
+    """Gemini Live's sliding context window (the SDK arrives with the Google plugin)."""
+    return genai_types.ContextWindowCompressionConfig(
+        trigger_tokens=GEMINI_CONTEXT_TRIGGER_TOKENS,
+        sliding_window=genai_types.SlidingWindow(target_tokens=GEMINI_CONTEXT_TARGET_TOKENS),
     )
 
 
@@ -176,7 +193,7 @@ def create_realtime_model(config: KwamiVoiceConfig):
     that get here.
     """
     provider = (config.realtime_provider or "openai").lower()
-    model = strip_model_prefix(config.realtime_model or "", provider)
+    model = current_model(provider, strip_model_prefix(config.realtime_model or "", provider))
     text_only = config.pipeline_type == HYBRID_PIPELINE
 
     try:
@@ -214,6 +231,7 @@ def create_realtime_model(config: KwamiVoiceConfig):
                 ),
                 temperature=config.llm_temperature,
                 realtime_input_config=_gemini_activity_detection(config),
+                context_window_compression=_gemini_context_window(),
                 **_gemini_modalities(text_only),
             )
 

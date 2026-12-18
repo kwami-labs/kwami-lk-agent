@@ -10,7 +10,12 @@ from __future__ import annotations
 
 import pytest
 
-from src.domain.models import PROVIDER_DEFAULT_MODEL, resolve_model
+from src.domain.models import (
+    PROVIDER_DEFAULT_MODEL,
+    RETIRED_MODELS,
+    current_model,
+    resolve_model,
+)
 
 
 @pytest.mark.parametrize(
@@ -48,15 +53,44 @@ def test_a_bare_provider_name_does_not_become_a_model_name() -> None:
 
 
 def test_an_explicit_model_id_is_kept() -> None:
-    choice = resolve_model("claude-3-5-haiku-latest", current_provider="openai")
+    choice = resolve_model("claude-haiku-4-5-20251001", current_provider="openai")
     assert choice.provider == "anthropic"
-    assert choice.model == "claude-3-5-haiku-latest"
+    assert choice.model == "claude-haiku-4-5-20251001"
+
+
+@pytest.mark.parametrize(
+    ("provider", "saved", "used"),
+    [
+        ("openai", "gpt-4o-mini", "gpt-6-luna"),
+        ("openai", "gpt-4o-2024-08-06", "gpt-6-luna"),
+        ("openai", "gpt-realtime-2025-08-28", "gpt-realtime-2.1"),
+        ("anthropic", "claude-3-5-sonnet-latest", "claude-sonnet-5-5"),
+        ("anthropic", "claude-opus-4-20250514", "claude-opus-5-5"),
+        ("google", "gemini-2.0-flash", "gemini-3.5-flash-lite"),
+        # Still served, or never heard of: left alone.
+        ("openai", "gpt-realtime-2.1", "gpt-realtime-2.1"),
+        ("anthropic", "claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"),
+        ("mistral", "mistral-large-latest", "mistral-large-latest"),
+        ("nobody", "gpt-4o", "gpt-4o"),
+    ],
+)
+def test_a_withdrawn_model_becomes_its_successor(provider: str, saved: str, used: str) -> None:
+    assert current_model(provider, saved) == used
+
+
+def test_no_successor_is_itself_withdrawn() -> None:
+    """A chain would hand a call to a model that is gone as well."""
+    for provider, retired in RETIRED_MODELS.items():
+        for used in retired.values():
+            assert current_model(provider, used) == used
+    for provider, default in PROVIDER_DEFAULT_MODEL.items():
+        assert current_model(provider, default) == default
 
 
 def test_a_prefixed_id_is_split() -> None:
-    choice = resolve_model("openai/gpt-4.1-mini", current_provider="anthropic")
+    choice = resolve_model("openai/gpt-5.2", current_provider="anthropic")
     assert choice.provider == "openai"
-    assert choice.model == "gpt-4.1-mini"
+    assert choice.model == "gpt-5.2"
 
 
 def test_a_future_model_on_a_known_provider_passes_through() -> None:
@@ -121,4 +155,4 @@ def test_realtime_does_not_offer_a_chat_only_provider() -> None:
 def test_realtime_openai_default() -> None:
     choice = resolve_model("gpt", current_provider="google", realtime=True)
     assert choice.provider == "openai"
-    assert choice.model == "gpt-realtime"
+    assert choice.model == "gpt-realtime-2.1"

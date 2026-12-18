@@ -243,7 +243,7 @@ async def test_a_spent_gemini_quota_searches_on_tavily(tmp_path: Path) -> None:
     rescue = calls[1][1]
     assert rescue.native_search is False, "the writer must not pay for its own search"
     assert rescue.tavily_key == "t"
-    assert task.models == ["Gemini 3.5 Flash", "Claude Haiku 5.5 + Tavily"]
+    assert task.models == ["Gemini 3.6 Flash", "Claude Haiku 5.5 + Tavily"]
 
 
 async def test_without_tavily_the_usual_fallback_still_answers(tmp_path: Path) -> None:
