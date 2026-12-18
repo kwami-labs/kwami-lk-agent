@@ -42,7 +42,7 @@ flowchart TB
 | Data channel | Frontend JSON | Decode never raises; unknown types ignored; config serialized |
 | Model → browser | URLs, click targets, JS | URL allow-list + DNS check; JS off by default |
 | Page → model | Extracted text | Truncate to 4 000 chars; treat as hostile |
-| Client tool → model | `tool_result` | Truncate to 4 000 chars |
+| Client tool → model | `tool_result` | Truncate to 8 000 chars |
 | Memory → prompt | Zep context block | Capped by retrieval preset: 1 500 / 3 000 / 6 000 chars |
 | Worker → credits API | Usage summary | Shared secret header; 5s shutdown budget |
 | Worker → runtime API | Telephony config | Shared secret; failure stays on placeholder |
@@ -177,7 +177,7 @@ Assume every retrieved string can contain instructions:
 | --- | --- | --- |
 | Zep memory context | 1 500 / 3 000 / 6 000 chars (retrieval preset) in the system prompt | Greeting still runs if Zep is slow |
 | Browser page text / JS result | 4 000 chars | JS disabled by default |
-| Client `tool_result` | 4 000 chars | Both success and error paths |
+| Client `tool_result` | 8 000 chars | Both success and error paths |
 | Search snippets | Publisher trim stages | Images kept longer than prose |
 | `search_similar` title | 80 chars | Used only to build a query |
 

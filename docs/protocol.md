@@ -24,6 +24,10 @@ Packet size is capped at **14 000 bytes** (`MAX_DATA_PACKET_BYTES`) so the
 publisher stays under LiveKit's hard limit after the SDK envelope. Oversized
 search payloads are trimmed in stages (prose first, images last).
 
+LiveKit drops a bigger packet without an error on either side, and a `config` with every app
+tool is bigger. The SDK sends such a message as a **text stream** on the topic `kwami.data`,
+with the same JSON. Streams and packets are handled in the order they arrive.
+
 ## Inbound messages (frontend → agent)
 
 Routed by `DataMessageRouter` in `runtime/dispatch.py`. Config work is spawned
@@ -134,6 +138,14 @@ plays. Clients must treat that track as background, not as the agent's voice
 | `memory` | Updates retrieval knobs on the live Zep client |
 | `tools` | Re-registers client tools **alongside** the built-ins, capped (see below) |
 | `brain` | Configures the brain bridge (`parse_brain`); ignored when the session has no bridge |
+| `provider_keys` | Reads the user's own provider keys again, after one was connected or removed. Carries no key |
+| `mic` | `{"muted": bool}`. The mute button: stops listening; what is being said is not cut off |
+| `push_to_talk` | `{"state": "hold" \| "release" \| "off"}`. Heard while held, answered on release |
+| `speech` | `{"enabled": bool}`. `false` answers in writing only, without synthesis |
+
+`voice` also takes `tts_tuning`, the fine settings kept per engine, such as
+`{"elevenlabs": {"stability": 0.4}, "cartesia": {"emotion": "calm"}}`. Values are checked in
+`factories/voice_tuning.py`. A full `config` carries them as `voice.tts.tuning`.
 
 Voice, speed and temperature on the realtime pipeline are pushed with
 `RealtimeModel.update_options` rather than by rebuilding, because a rebuild
@@ -175,7 +187,7 @@ and wrapped as `{"type": "object", "properties": ..., "required": []}`.
 
 ### `tool_result`
 
-Completes a pending client-tool future. Results are capped at 4 000 characters
+Completes a pending client-tool future. Results are capped at 8 000 characters
 before they enter the LLM context.
 
 ```json
@@ -317,6 +329,22 @@ assistant turns are sent.
 | --- | --- |
 | `player` | The user's |
 | `kwami` | The agent's |
+
+### `voice_status`
+
+The engines the call runs on now, and what the app asked for. A stage that fell back says
+`"backup": true`, and `"outOfCredit": true` when the account of the chosen one is spent.
+
+```json
+{
+  "type": "voice_status",
+  "pipeline": "standard",
+  "hear": { "provider": "deepgram", "model": "nova-3", "backup": false },
+  "think": { "provider": "google", "model": "gemini-2.5-flash", "backup": true },
+  "speak": { "provider": "cartesia", "model": "sonic-3", "voice": "79a125e8-...", "backup": false },
+  "chosen": { "hear": {}, "think": {}, "speak": {} }
+}
+```
 
 ### `metrics`
 
