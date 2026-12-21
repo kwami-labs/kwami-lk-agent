@@ -11,10 +11,12 @@ Pure by construction: it takes a soul config and returns a string.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from .capabilities import build_capability_guidance
 from .charter import address_directive, build_charter_guidance
+from .config import KwamiSoulConfig
 from .tool_gating import BRAIN_SEARCH_TOOLS
 
 # Memory context is untrusted in length; cap what reaches the system prompt.
@@ -501,6 +503,33 @@ AGENTS_NOTE = (
 )
 
 
+def identity(soul: Any) -> list[str]:
+    """Who the character is: the prompt's opening lines.
+
+    A written system prompt used to replace the panel's Name and Personality. Every
+    preset ships one ("You are Kaya, ..."), so once a preset was applied, editing either
+    field changed nothing. Both are now added to it, except what it already says and
+    what the user never set: the default "Kwami" over a text that says "You are Jarvis"
+    would only contradict it.
+    """
+    if not soul.system_prompt:
+        return [f"You are {soul.name}, {soul.personality}."]
+    written = soul.system_prompt.casefold()
+    lines = [soul.system_prompt]
+    name = (soul.name or "").strip()
+    named = re.search(rf"(?<!\w){re.escape(name.casefold())}(?!\w)", written)
+    if name and not named and name != KwamiSoulConfig.name:
+        lines.append(f"Your name is {name}, whatever name the text above gives you.")
+    personality = (soul.personality or "").strip()
+    if (
+        personality
+        and personality.casefold() not in written
+        and personality != KwamiSoulConfig.personality
+    ):
+        lines.append(f"Personality: {personality}")
+    return lines
+
+
 def build_system_prompt(
     soul: Any,
     memory_context: str | None = None,
@@ -525,12 +554,7 @@ def build_system_prompt(
             Gemini Live has no custom voices, so this direction is how a
             character's voice is shaped on top of a prebuilt one.
     """
-    parts: list[str] = []
-
-    if soul.system_prompt:
-        parts.append(soul.system_prompt)
-    else:
-        parts.append(f"You are {soul.name}, {soul.personality}.")
+    parts: list[str] = identity(soul)
 
     override = getattr(soul, "language_override", "")
     directive = (

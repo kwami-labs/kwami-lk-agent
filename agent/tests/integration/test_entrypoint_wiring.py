@@ -46,6 +46,9 @@ class FakeRoom:
         for handler in self.handlers.get(event, []):
             handler(*args)
 
+    def register_text_stream_handler(self, topic: str, handler: Any) -> None:
+        self.handlers.setdefault(f"stream:{topic}", []).append(handler)
+
 
 class FakeProc:
     def __init__(self, vad: Any) -> None:
@@ -298,6 +301,129 @@ async def test_a_router_failure_is_logged_not_raised(fake_session, vad, caplog) 
 
     packet = type("Packet", (), {"data": json.dumps({"type": "config"}).encode()})()
     handler(packet)
+
+
+class FakeReader:
+    def __init__(self, text: str = "", error: Exception | None = None) -> None:
+        self.text, self.error = text, error
+        self.arrived = asyncio.Event()
+        self.arrived.set()
+
+    async def read_all(self) -> str:
+        await self.arrived.wait()
+        if self.error:
+            raise self.error
+        return self.text
+
+
+class FakePacket:
+    def __init__(self, message: dict) -> None:
+        self.data = json.dumps(message).encode()
+
+
+@pytest.fixture
+def handled(monkeypatch) -> list[dict]:
+    seen: list[dict] = []
+    monkeypatch.setattr(main_module.DataMessageRouter, "handle", lambda self, m: seen.append(m))
+    return seen
+
+
+async def test_the_voice_reads_figures_in_the_language_of_the_call(fake_session, vad) -> None:
+    await entrypoint(FakeCtx(FakeRoom(), vad))
+    (session,) = fake_session.instances
+    read_aloud = session.kwargs["tts_text_transforms"][-1]
+    agent = session.started_with["agent"]
+
+    async def spoken() -> str:
+        async def reply():
+            yield "Son las 10:30. "
+
+        return "".join([chunk async for chunk in read_aloud(reply())])
+
+    agent.kwami_config.voice.stt_language = "es"
+    assert "diez y media" in await spoken()
+    agent.kwami_config.voice.stt_language = "multi"
+    assert "10:30" in await spoken()
+
+
+async def _until(handled: list[dict], count: int) -> None:
+    # How many turns of the loop a read takes depends on the Python version.
+    for _ in range(200):
+        if len(handled) >= count:
+            return
+        await asyncio.sleep(0.01)
+
+
+async def test_a_message_too_big_for_a_data_packet_arrives_by_stream(
+    fake_session, vad, handled
+) -> None:
+    """The full config carries every app tool: as one data packet LiveKit drops it."""
+    ctx = FakeCtx(FakeRoom(), vad)
+    await entrypoint(ctx)
+
+    message = {"type": "config", "tools": ["x" * 20_000]}
+    ctx.room.emit("stream:kwami.data", FakeReader(json.dumps(message)), "user-1")
+    await _until(handled, 1)
+
+    assert handled == [message]
+
+
+async def test_what_arrives_during_a_stream_is_handled_after_it(fake_session, vad, handled) -> None:
+    """An update handled before the full config would be overwritten by its older values."""
+    ctx = FakeCtx(FakeRoom(), vad)
+    await entrypoint(ctx)
+    slow = FakeReader(json.dumps({"type": "config"}))
+    slow.arrived.clear()
+
+    ctx.room.emit("stream:kwami.data", slow, "user-1")
+    ctx.room.emit("data_received", FakePacket({"type": "config_update"}))
+    ctx.room.emit("stream:kwami.data", FakeReader(json.dumps({"type": "tool_result"})), "user-1")
+    await asyncio.sleep(0.01)
+    assert handled == []
+
+    slow.arrived.set()
+    await _until(handled, 3)
+    assert [m["type"] for m in handled] == ["config", "config_update", "tool_result"]
+
+    ctx.room.emit("data_received", FakePacket({"type": "interrupt"}))
+    assert handled[-1] == {"type": "interrupt"}
+
+
+async def test_what_arrives_as_the_last_stream_ends_is_not_left_unread(
+    fake_session, vad, monkeypatch
+) -> None:
+    ctx = FakeCtx(FakeRoom(), vad)
+    seen: list[str] = []
+
+    def handle(_self: Any, message: dict[str, Any]) -> None:
+        seen.append(message["type"])
+        if message["type"] == "config":
+            late = FakePacket({"type": "interrupt"})
+            asyncio.get_running_loop().call_soon(ctx.room.emit, "data_received", late)
+
+    monkeypatch.setattr(main_module.DataMessageRouter, "handle", handle)
+    await entrypoint(ctx)
+    ctx.room.emit("stream:kwami.data", FakeReader(json.dumps({"type": "config"})), "user-1")
+    await asyncio.sleep(0.05)
+
+    assert seen == ["config", "interrupt"]
+
+
+async def test_a_broken_or_endless_stream_does_not_hold_the_rest(
+    fake_session, vad, handled, monkeypatch
+) -> None:
+    monkeypatch.setattr("src.runtime.dispatch.STREAM_READ_SECONDS", 0.01)
+    ctx = FakeCtx(FakeRoom(), vad)
+    await entrypoint(ctx)
+    endless = FakeReader()
+    endless.arrived.clear()
+
+    for reader in (FakeReader("not json"), FakeReader(error=RuntimeError("cut")), endless):
+        ctx.room.emit("stream:kwami.data", reader, "user-1")
+    ctx.room.emit("data_received", FakePacket({"type": "interrupt"}))
+    await asyncio.sleep(0.1)
+
+    assert handled == [{"type": "interrupt"}]
 
 
 async def test_a_late_joining_participant_resolves_the_identity(fake_session, vad) -> None:

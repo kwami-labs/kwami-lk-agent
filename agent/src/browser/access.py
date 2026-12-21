@@ -44,6 +44,13 @@ CACHE_SECONDS = 10.0
 MAX_REASON_CHARS = 300
 #: Requests one user can have waiting at once. A page cannot flood the app.
 MAX_PENDING = 20
+#: Not a level anyone can set: the list exists and could not be read, so nothing is allowed.
+UNREADABLE = "unreadable"
+#: What the model says then, rather than "there is no list".
+UNREADABLE_WORDS = (
+    "The user's list of sites (Settings > Access) could not be read just now, and nothing "
+    "is allowed until it can be. Tell them, and try again in a moment."
+)
 
 #: What each level lets Jarvis do, in the words the model reads.
 LEVEL_WORDS = {
@@ -52,6 +59,7 @@ LEVEL_WORDS = {
     "browse": "allowed to open, read, click and scroll, but not to type",
     "write": "allowed to browse and type and send forms, but not to use the user's account",
     "account": "allowed everything, the user's signed-in account included",
+    UNREADABLE: "not allowed anything for now, because their list could not be read",
 }
 
 
@@ -112,8 +120,9 @@ class SiteAccess:
     """The user's list, read from Supabase and kept for a few seconds.
 
     Without a database there is no list, and every site is at ``account``. When the
-    database fails after a list was read, the last list still applies: a blocked
-    site does not open because the network blinked.
+    database fails after a list was read, the last list still applies; when none was
+    read yet, nothing is allowed: a blocked site does not open because the network
+    blinked.
     """
 
     def __init__(self, store: SupabaseClient | None) -> None:
@@ -124,22 +133,28 @@ class SiteAccess:
     def enabled(self) -> bool:
         return self._store is not None
 
-    async def _load(self, user_id: str) -> _Rules:
+    async def _load(self, user_id: str) -> _Rules | None:
+        """The user's rules, or None when there is a list and it cannot be read."""
         cached = self._rules.get(user_id)
         if cached is not None and time.monotonic() - cached.read_at < CACHE_SECONDS:
             return cached
         if self._store is None or not user_id:
             return _Rules()
-        rows = await self._store.select(
-            TABLE,
-            {"select": "pattern,access,status", "user_id": f"eq.{user_id}"},
-            what="the sites Jarvis may visit",
-        )
+        try:
+            rows = await self._store.select(
+                TABLE,
+                {"select": "pattern,access,status", "user_id": f"eq.{user_id}"},
+                what="the sites Jarvis may visit",
+            )
+        except Exception:
+            logger.warning("Reading the site list failed", exc_info=True)
+            rows = None
         if rows is None:
-            if cached is not None:
-                logger.warning("Could not read the site list; keeping the last one")
-                return cached
-            return _Rules()
+            logger.warning(
+                "Could not read the site list; %s",
+                "keeping the last one" if cached is not None else "allowing nothing until it is",
+            )
+            return cached
         rules = _Rules(read_at=time.monotonic())
         for row in rows:
             pattern, access = str(row.get("pattern") or ""), str(row.get("access") or "")
@@ -155,13 +170,16 @@ class SiteAccess:
         return rules
 
     def forget(self, user_id: str) -> None:
-        """Read the list again on the next check."""
-        self._rules.pop(user_id, None)
+        """Read the list again on the next check. Kept, only aged: that read may fail."""
+        if cached := self._rules.get(user_id):
+            cached.read_at = float("-inf")
 
     async def decide(self, user_id: str, address: str, needed: str) -> Decision:
         """Whether Jarvis may do ``needed`` at ``address`` for this user."""
         host = host_of(address)
         rules = await self._load(user_id)
+        if rules is None:
+            return Decision(host=host, level=UNREADABLE, pattern="", allowed=False)
         level = level_for(host, rules.sites, rules.default)
         pattern = max(
             (p for p in rules.sites if host == p or host.endswith(f".{p}")),
@@ -185,6 +203,8 @@ class SiteAccess:
             return "There is no list of sites here: every site is already open to you."
         self.forget(user_id)
         rules = await self._load(user_id)
+        if rules is None:
+            return UNREADABLE_WORDS
         current = level_for(host, rules.sites, rules.default)
         if allows(current, access):
             return f"You already may do that on {host}: you are {LEVEL_WORDS[current]}."
@@ -224,6 +244,8 @@ class SiteAccess:
             return "There is no list of sites here: you may open any public site."
         self.forget(user_id)
         rules = await self._load(user_id)
+        if rules is None:
+            return UNREADABLE_WORDS
         lines = [f"Every other site: {LEVEL_WORDS[rules.default]}."]
         lines += [f"- {p}: {LEVEL_WORDS[a]}" for p, a in sorted(rules.sites.items())]
         if rules.pending:
@@ -234,6 +256,8 @@ class SiteAccess:
 
 def refusal_words(decision: Decision, needed: str) -> str:
     """What the model is told when a step is not allowed."""
+    if decision.level == UNREADABLE:
+        return f"Nothing was done on {decision.host}. {UNREADABLE_WORDS}"
     if decision.level == "blocked":
         return (
             f"The user has blocked {decision.host}. Do not try another way in; tell them, "

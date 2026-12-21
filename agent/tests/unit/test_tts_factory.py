@@ -4,8 +4,8 @@ Real plugin constructors throughout -- a kwarg the SDK rejects is precisely the
 bug class these factories exist to catch, and a mock would accept anything.
 
 The behaviour most worth pinning is the fallback: when a provider cannot be
-built, `config.tts_provider` must be *corrected* to openai, not merely logged.
-Leaving it reading "elevenlabs" while an OpenAI client ran made every later
+built, `config.tts_provider` must be *corrected* to what speaks, not merely logged.
+Leaving it reading "elevenlabs" while another client ran made every later
 voice update validate against the wrong provider's voice list.
 """
 
@@ -53,6 +53,13 @@ def tts_keys(fake_key):
         fake_key(name)
 
 
+@pytest.fixture
+def only_openai(env_setting):
+    """A worker that can build nothing in the place of OpenAI's retired voices."""
+    for name in ("CARTESIA_API_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"):
+        env_setting(name, None)
+
+
 # =============================================================================
 # _check_api_key
 # =============================================================================
@@ -97,12 +104,46 @@ def test_either_google_spelling_satisfies_the_check(env_setting) -> None:
 # =============================================================================
 
 
+@pytest.mark.parametrize(
+    ("voice", "spoken"),
+    [("nova", CartesiaVoices.BRITISH_LADY), ("onyx", CartesiaVoices.BRITISH_NARRATOR)],
+)
+@pytest.mark.parametrize("cartesia_key", ["key", None])
+def test_an_openai_voice_is_spoken_by_a_cartesia_one(
+    voice: str, spoken: str, cartesia_key: str | None, env_setting
+) -> None:
+    """OpenAI's speech endpoint stops on 2027-01-06. LiveKit serves it with no Cartesia key."""
+    env_setting("CARTESIA_API_KEY", cartesia_key)
+    config = voice_config(tts_provider="openai", tts_model="tts-1", tts_voice=voice, tts_speed=1.2)
+
+    instance = create_tts(config)
+
+    served_by = "livekit.plugins.cartesia" if cartesia_key else "livekit.agents.inference"
+    assert type(instance).__module__.startswith(served_by)
+    assert (config.tts_provider, config.tts_voice) == (TTSProviders.CARTESIA, spoken)
+
+
+def test_when_the_stand_in_cannot_be_built_openai_still_speaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def explode(config):
+        raise RuntimeError("cartesia is down")
+
+    monkeypatch.setattr(tts_module, "_create_cartesia_tts", explode)
+    config = voice_config(tts_provider="openai", tts_voice="nova")
+
+    assert type(create_tts(config)).__module__.startswith("livekit.plugins.openai")
+    assert (config.tts_provider, config.tts_voice) == (TTSProviders.OPENAI, "nova")
+
+
+@pytest.mark.usefixtures("only_openai")
 def test_openai_is_constructed_with_a_valid_model_and_voice() -> None:
     instance = create_tts(voice_config(tts_provider="openai", tts_voice="nova"))
 
     assert type(instance).__module__.startswith("livekit.plugins.openai")
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_an_unsupported_openai_model_falls_back(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         create_tts(voice_config(tts_provider="openai", tts_model="not-a-model"))
@@ -110,6 +151,7 @@ def test_an_unsupported_openai_model_falls_back(caplog) -> None:
     assert "not supported by OpenAI TTS" in caplog.text
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_an_unsupported_openai_voice_falls_back(caplog) -> None:
     """A Cartesia UUID left behind by a provider switch must not be sent."""
     with caplog.at_level(logging.WARNING):
@@ -118,24 +160,29 @@ def test_an_unsupported_openai_voice_falls_back(caplog) -> None:
     assert "not supported by OpenAI TTS" in caplog.text
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_an_openai_model_prefix_is_stripped() -> None:
     assert create_tts(voice_config(tts_provider="openai", tts_model="openai/tts-1")) is not None
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_openai_defaults_apply_when_nothing_is_configured() -> None:
     assert create_tts(voice_config(tts_provider="openai", tts_model="", tts_voice="")) is not None
 
 
+@pytest.mark.usefixtures("only_openai")
 @pytest.mark.parametrize("model", sorted(OpenAIModels.ALL_TTS))
 def test_every_advertised_openai_model_constructs(model: str) -> None:
     assert create_tts(voice_config(tts_provider="openai", tts_model=model)) is not None
 
 
+@pytest.mark.usefixtures("only_openai")
 @pytest.mark.parametrize("voice", sorted(OpenAIVoices.STANDARD))
 def test_every_advertised_openai_voice_constructs(voice: str) -> None:
     assert create_tts(voice_config(tts_provider="openai", tts_voice=voice)) is not None
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_a_zero_speed_becomes_the_default() -> None:
     """`float(config.tts_speed or 1.0)` -- 0 is falsy and the plugin rejects it."""
     assert create_tts(voice_config(tts_provider="openai", tts_speed=0)) is not None
@@ -411,6 +458,7 @@ def test_a_non_deepgram_model_is_replaced_by_the_voice_model(model: str) -> None
 # =============================================================================
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_google_without_the_plugin_falls_back_to_openai(
     monkeypatch: pytest.MonkeyPatch, caplog
 ) -> None:
@@ -440,6 +488,7 @@ def google_cloud_credentials(fake_key):
     fake_key("GOOGLE_APPLICATION_CREDENTIALS", value="service-account.json")
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_google_without_a_service_account_falls_back_with_a_reason(
     monkeypatch: pytest.MonkeyPatch, env_setting, caplog
 ) -> None:
@@ -483,6 +532,7 @@ def test_google_defaults_its_voice(monkeypatch: pytest.MonkeyPatch) -> None:
 # =============================================================================
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_an_unknown_provider_falls_back_to_openai(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         instance = create_tts(voice_config(tts_provider="nonesuch"))
@@ -491,6 +541,7 @@ def test_an_unknown_provider_falls_back_to_openai(caplog) -> None:
     assert "falling back to OpenAI" in caplog.text
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_the_fallback_rewrites_the_configured_provider(caplog) -> None:
     """The defect this exists for: leaving tts_provider reading the failed
     provider made every later voice update validate against the wrong list."""
@@ -500,7 +551,13 @@ def test_the_fallback_rewrites_the_configured_provider(caplog) -> None:
         create_tts(config)
 
     assert config.tts_provider == TTSProviders.OPENAI
-    assert "voice validation now follows OpenAI" in caplog.text
+    assert "recorded as openai" in caplog.text
+
+
+def test_the_fallback_is_recorded_as_the_voice_that_really_speaks() -> None:
+    config = voice_config(tts_provider="nonesuch")
+    create_tts(config)
+    assert config.tts_provider == TTSProviders.CARTESIA
 
 
 def test_a_failing_provider_falls_back_and_is_recorded(
@@ -520,6 +577,7 @@ def test_a_failing_provider_falls_back_and_is_recorded(
     assert "Failed to create cartesia TTS" in caplog.text
 
 
+@pytest.mark.usefixtures("only_openai")
 def test_a_failing_openai_is_not_rewritten(monkeypatch: pytest.MonkeyPatch) -> None:
     """Already OpenAI: the guard stops a pointless rewrite and a confusing log."""
     calls: list[str] = []
@@ -611,6 +669,7 @@ def test_the_default_lookup_is_case_insensitive() -> None:
     assert get_default_voice("OpenAI") == OpenAIVoices.DEFAULT
 
 
+@pytest.mark.usefixtures("only_openai")
 @pytest.mark.parametrize("voice", ["marin", "cedar", "ballad", "verse"])
 def test_the_newest_openai_voices_need_the_newest_model(voice: str, caplog) -> None:
     create_tts(voice_config(tts_provider="openai", tts_model="gpt-4o-mini-tts", tts_voice=voice))

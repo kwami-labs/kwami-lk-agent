@@ -18,7 +18,7 @@ from src.domain import KwamiConfig
 from src.domain.pipelines import REALTIME_PIPELINE
 from src.factories.stt import DEFAULT_KEYTERMS, _deepgram_keyterms
 from src.handlers.listening import parse_listening
-from src.runtime.turn_gate import OPEN_TURN_SECONDS, TurnGate, sounds_unfinished
+from src.runtime.turn_gate import OPEN_TURN_SECONDS, TurnGate, is_noise, sounds_unfinished
 
 
 class TestWhatSoundsUnfinished:
@@ -172,6 +172,20 @@ class TestTheAgent:
         memory.buffer_user_message.assert_not_called()
         assert agent.turn_open
         agent._turn_gate.drain()
+
+    async def test_a_cough_is_not_answered_nor_remembered(self):
+        memory = _memory()
+        with pytest.raises(StopResponse):
+            await _agent(memory=memory).on_user_turn_completed(None, _message("Hmm."))
+        memory.buffer_user_message.assert_not_called()
+
+    async def test_a_hesitation_that_nothing_follows_is_not_answered(self, monkeypatch):
+        memory, session = _memory(), MagicMock()
+        agent = _agent(memory=memory)
+        monkeypatch.setattr(KwamiAgent, "session", property(lambda _: session))
+        agent._answer_held_turn("Ehm.")
+        session.generate_reply.assert_not_called()
+        memory.buffer_user_message.assert_not_called()
 
     async def test_the_next_piece_answers_and_remembers_the_whole(self):
         memory = _memory()
@@ -421,3 +435,20 @@ class TestAQuickAnswer:
         change(bridge, task)
         await bridge._say_still_working(task)
         session.generate_reply.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "noise"),
+    [
+        ("Ehm...", True),
+        ("mm", True),
+        ("x", True),
+        ("...", True),
+        ("y", False),
+        ("sí", False),
+        ("7", False),
+        ("ehm, abre el calendario", False),
+    ],
+)
+def test_a_sound_is_not_a_turn(text: str, noise: bool) -> None:
+    assert is_noise(text) is noise

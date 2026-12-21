@@ -21,7 +21,7 @@ JARVIS_ENV = {
     "KWAMI_DEFAULT_STT_PROVIDER": "gemini",
     "KWAMI_DEFAULT_STT_MODEL": "gemini-3.5-transcribe-live",
     "KWAMI_DEFAULT_LLM_PROVIDER": "google",
-    "KWAMI_DEFAULT_LLM_MODEL": "gemini-3.5-flash",
+    "KWAMI_DEFAULT_LLM_MODEL": "gemini-3.6-flash",
     "KWAMI_DEFAULT_TTS_PROVIDER": "gemini",
     "KWAMI_DEFAULT_TTS_MODEL": "gemini-3.1-flash-tts-preview",
     "KWAMI_DEFAULT_TTS_VOICE": "Charon",

@@ -517,9 +517,28 @@ def test_llm_knobs_write_the_ones_the_client_was_built_with() -> None:
         kwami_config=SimpleNamespace(voice=SimpleNamespace()),
         llm=SimpleNamespace(_opts=opts),
     )
-    _apply_llm_knobs_live(agent, SimpleNamespace(llm_temperature=0.1, llm_max_tokens=50))
-    assert opts.temperature == 0.1
+    _apply_llm_knobs_live(
+        agent, SimpleNamespace(llm_provider="anthropic", llm_temperature=1.7, llm_max_tokens=50)
+    )
+    assert opts.temperature == 1.0, "past 1 Claude answers 400 on every turn"
     assert opts.max_tokens == 50
+
+
+def test_llm_knobs_reach_livekit_inference() -> None:
+    """Inference keeps the temperature among the request's extra fields."""
+    from types import SimpleNamespace
+
+    from src.handlers.config_handler import _apply_llm_knobs_live
+
+    opts = SimpleNamespace(extra_kwargs={"temperature": 0.7})
+    agent = SimpleNamespace(
+        kwami_config=SimpleNamespace(voice=SimpleNamespace()),
+        llm=SimpleNamespace(_opts=opts),
+    )
+    _apply_llm_knobs_live(
+        agent, SimpleNamespace(llm_provider="inference", llm_temperature=0.1, llm_max_tokens=50)
+    )
+    assert opts.extra_kwargs == {"temperature": 0.1}
 
 
 def test_llm_knobs_leave_a_client_built_without_them_alone() -> None:
@@ -547,7 +566,7 @@ def test_a_text_model_is_not_written_as_the_realtime_one() -> None:
     voice.realtime_provider = "google"
     voice.realtime_model = "gemini-3.1-flash-live-preview"
 
-    changed = apply_realtime_fields(voice, {"realtime_model": "gemini-3.5-flash"})
+    changed = apply_realtime_fields(voice, {"realtime_model": "gemini-3.6-flash"})
 
     assert changed == set()
     assert voice.realtime_model == "gemini-3.1-flash-live-preview"
@@ -715,9 +734,9 @@ async def test_a_resting_gemini_search_returns_the_tavily_rescue(
     from src.brain.config import BrainModel
     from src.brain.providers import BrainAnswer, BrainRequest
 
-    gemini = BrainModel("gemini-flash", "google", "gemini-3.5-flash", "simple")
+    gemini = BrainModel("gemini-flash", "google", "gemini-3.6-flash", "simple")
     rescued = (
-        BrainAnswer(text="from tavily", model_id="gemini-flash", model="gemini-3.5-flash"),
+        BrainAnswer(text="from tavily", model_id="gemini-flash", model="gemini-3.6-flash"),
         gemini,
     )
 
@@ -750,7 +769,7 @@ def test_a_text_model_is_not_taken_as_the_realtime_one(caplog) -> None:
     before = voice.realtime_model
 
     with caplog.at_level("WARNING"):
-        changed = apply_realtime_fields(voice, {"realtime_model": "gemini-3.5-flash"})
+        changed = apply_realtime_fields(voice, {"realtime_model": "gemini-3.6-flash"})
 
     assert "realtime_model" not in changed
     assert voice.realtime_model == before

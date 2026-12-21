@@ -13,6 +13,7 @@ import logging
 from typing import Any
 
 from livekit.agents import AgentSession, inference
+from livekit.plugins import deepgram
 
 from src.agent import KwamiAgent
 from src.domain import KwamiConfig, KwamiVoiceConfig
@@ -319,6 +320,60 @@ async def test_a_realtime_session_takes_the_panels_update_too() -> None:
 
     assert session.options.interruption["min_duration"] == 1.0
     assert swaps.switched == []
+
+
+async def test_interruptions_off_rebuilds_a_live_model() -> None:
+    """Live is told once, when it is built, whether it may be interrupted."""
+    config = KwamiConfig()
+    config.voice.pipeline_type = "realtime"
+    agent = KwamiAgent(config)
+    swaps = Swaps()
+    message = {
+        "type": "config_update",
+        "updateType": "voice",
+        "config": {"enhancements": {"turnDetection": {"allowInterruptions": False}}},
+    }
+
+    await handle_config_update(real_session(), state_with(agent), message, None, swaps)
+    assert [a.kwami_config.voice.allow_interruptions for a in swaps.switched] == [False]
+
+    # The app restates its settings on every connect: the same value builds nothing.
+    await handle_config_update(real_session(), state_with(agent), message, None, swaps)
+    assert len(swaps.switched) == 1
+
+
+async def test_new_vocabulary_reaches_the_running_deepgram() -> None:
+    agent = RecordingAgent()
+    agent.stt = deepgram.STT(api_key="test", model="nova-3", keyterm=["Jarvis"])
+    voice = agent.kwami_config.voice
+
+    changed = apply_listening(voice, {"stt_keyterms": ["Nexow"]})
+    apply_to_session(real_session(), agent, voice, changed)
+
+    assert "Nexow" in agent.stt._opts.keyterm
+
+
+async def test_vocabulary_is_not_sent_to_an_ear_that_takes_none() -> None:
+    """An older Deepgram model refuses the whole call when it gets key terms."""
+    agent = RecordingAgent()
+    agent.stt = deepgram.STT(api_key="test", model="nova-2")
+    voice = agent.kwami_config.voice
+
+    changed = apply_listening(voice, {"stt_keyterms": ["Nexow"]})
+    apply_to_session(real_session(), agent, voice, changed)
+
+    assert not agent.stt._opts.keyterm
+
+
+async def test_vocabulary_leaves_another_engine_alone() -> None:
+    agent = RecordingAgent()
+    agent.stt = object()
+    voice = agent.kwami_config.voice
+
+    changed = apply_listening(voice, {"stt_keyterms": ["Nexow"]})
+    apply_to_session(real_session(), agent, voice, changed)
+
+    assert voice.stt_keyterms == ["Nexow"]
 
 
 async def test_a_full_config_keeps_what_the_session_listens_with() -> None:

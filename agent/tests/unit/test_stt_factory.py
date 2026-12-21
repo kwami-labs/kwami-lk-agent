@@ -14,7 +14,7 @@ import pytest
 from src.constants import STTProviders
 from src.domain import KwamiVoiceConfig
 from src.factories import stt as stt_module
-from src.factories.stt import ELEVENLABS_SERVER_VAD, create_stt
+from src.factories.stt import ASSEMBLYAI_MODEL_PREFIXES, ELEVENLABS_SERVER_VAD, create_stt
 
 
 def voice(**overrides) -> KwamiVoiceConfig:
@@ -190,6 +190,22 @@ def test_assemblyai_ignores_a_model_that_is_not_its_own() -> None:
 
     assert type(instance).__module__.startswith("livekit.plugins.assemblyai")
     assert instance._opts.speech_model != "nova-2"
+    # The plugin's own default, whatever it is in this version, not a guess of ours.
+    assert instance._opts.speech_model.startswith(ASSEMBLYAI_MODEL_PREFIXES)
+
+
+@pytest.mark.usefixtures("assemblyai_key")
+def test_assemblyai_takes_its_newest_realtime_model_with_a_language() -> None:
+    instance = create_stt(
+        voice(
+            stt_provider="assemblyai",
+            stt_model="assemblyai-stt-3-7-realtime-agent",
+            stt_language="es",
+        )
+    )
+
+    assert instance._opts.speech_model == "assemblyai-stt-3-7-realtime-agent"
+    assert instance._opts.language_codes == ["es"]
 
 
 @pytest.mark.usefixtures("assemblyai_key")

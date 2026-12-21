@@ -449,6 +449,20 @@ async def test_a_live_preset_change_moves_to_its_template() -> None:
     assert used == [LEAN_BUDGET.template_id, RICH_BUDGET.template_id]
 
 
+async def test_facts_switched_off_leave_the_template_too() -> None:
+    """The flag only reached the fallback; the template kept asking for facts."""
+    threads = Threads(SESSIONS)
+    memory = memory_on(threads)
+    memory.config.include_facts = False
+
+    await memory.get_context()
+
+    sent = memory._client.context.calls[0][1]
+    assert sent["template_id"] == "kwami-context-v2-nofacts-n10"
+    assert "%{edges" not in sent["template"]
+    assert "%{user_summary}" in sent["template"] and "%{entities limit=10}" in sent["template"]
+
+
 async def test_a_refresh_is_due_after_the_first_exchange_and_every_few() -> None:
     memory = memory_on(Threads(SESSIONS))
     due = []

@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import re
+from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
@@ -11,7 +12,7 @@ from livekit.agents import RunContext, function_tool
 from livekit.agents.utils import is_given
 
 from ..adapters.http import shared_client
-from ..browser.access import LEVELS, refusal_words
+from ..browser.access import LEVELS, UNREADABLE_WORDS, refusal_words
 from ..browser.downloads import with_downloads as _with_downloads
 from ..browser.local_chrome import (
     SIGNED_IN,
@@ -37,6 +38,7 @@ from ..domain.clock import current_time_phrase
 from ..domain.prompt import normalize_language
 from ..domain.tool_result import refusal
 from ..factories.fallback import primary_of
+from ..factories.tts import SPEED_RANGES, voice_options
 from ..runtime.container import deps_from_context, room_from_context
 from ..settings import get_settings
 from ..utils.logging import get_logger, redacted
@@ -470,15 +472,16 @@ class AgentToolsMixin:
             if self.session.tts is None:
                 return "Unable to change speed - TTS not available"
 
-            speed = max(0.5, min(2.0, speed))  # Clamp to valid range
+            voice = self.kwami_config.voice
+            low, high = SPEED_RANGES.get(voice.tts_provider.lower(), (0.5, 2.0))
+            speed = max(low, 0.5, min(high, 2.0, speed))  # Clamp to valid range
 
-            # ElevenLabs TTS does not support speed option
-            if _is_elevenlabs_tts(self.session.tts):
-                return (
-                    "Speed adjustment is not supported with the current ElevenLabs voice provider."
-                )
+            # Each engine has its own option for it, and some have none.
+            options = voice_options(replace(voice, tts_speed=speed))
+            if not options:
+                return "Speed adjustment is not supported with the current voice."
 
-            self.session.tts.update_options(speed=speed)
+            primary_of(self.session.tts).update_options(**options)
             # Same write-back as change_voice: the clamped value is the one that
             # has to survive the next rebuild, not the one the model asked for.
             self.kwami_config.voice.tts_speed = speed
@@ -1137,7 +1140,8 @@ class AgentToolsMixin:
 
         ``address`` defaults to the page in front, since a click can leave the site
         the browser was sent to. Without a list (no database, no user yet) nothing
-        is refused, which is how the browser worked before the list.
+        is refused, which is how the browser worked before the list. With one that
+        cannot be read, everything is.
         """
         bridge: Any = getattr(deps_from_context(context), "bridge", None)
         access = getattr(bridge, "site_access", None)
@@ -1154,7 +1158,7 @@ class AgentToolsMixin:
             decision = await access.decide(user_id, address, needed)
         except Exception:
             logger.warning("Could not check the user's list of sites", exc_info=True)
-            return None
+            return refusal(UNREADABLE_WORDS)
         if decision.allowed:
             return None
         logger.info("Site list: %s refused on %s (%s)", needed, decision.host, decision.level)

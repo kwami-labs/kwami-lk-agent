@@ -164,7 +164,7 @@ class KwamiVoiceConfig:
 
     # Deepgram models: nova-3, nova-2, nova-2-conversationalai, nova-2-phonecall,
     #                  nova-2-meeting, enhanced, base
-    # OpenAI models: whisper-1, whisper-large-v3, whisper-large-v3-turbo
+    # OpenAI models: gpt-transcribe
     # AssemblyAI models: best, nano, conformer-2
     # Google models: chirp, chirp-2, telephony, command_and_search
     # ElevenLabs models: scribe_v1
@@ -186,20 +186,17 @@ class KwamiVoiceConfig:
     # Provider: openai, google, anthropic, groq, deepseek, mistral, cerebras, ollama
     llm_provider: str = "openai"
 
-    # OpenAI models: gpt-4o, gpt-4o-mini, gpt-4.1, gpt-4.1-mini, gpt-4.1-nano,
-    #                gpt-4-turbo, gpt-4, gpt-3.5-turbo, o1, o1-mini, o3-mini
-    # Google models: gemini-2.0-flash, gemini-2.0-flash-lite, gemini-1.5-pro,
-    #                gemini-1.5-flash, gemini-1.5-flash-8b
-    # Anthropic models: claude-3-5-sonnet-latest, claude-3-5-haiku-latest,
-    #                   claude-3-opus-latest, claude-sonnet-4-20250514
-    # Groq models: llama-3.3-70b-versatile, llama-3.1-70b-versatile,
-    #              llama-3.1-8b-instant, llama3-70b-8192, mixtral-8x7b-32768
-    # DeepSeek models: deepseek-chat, deepseek-reasoner
+    # OpenAI models: gpt-6-luna, gpt-6.1-sol, gpt-6.2-sol
+    # Google models: gemini-3.5-flash-lite, gemini-3.6-flash, gemini-3.8-flash
+    # Anthropic models: claude-haiku-5-5, claude-sonnet-5-5, claude-opus-5-5
+    # Groq models: openai/gpt-oss-120b, openai/gpt-oss-20b
+    # DeepSeek models: deepseek-flash, deepseek-v4-pro
+    # (a withdrawn id is swapped when the model is built: domain/models.RETIRED_MODELS)
     # Mistral models: mistral-large-latest, mistral-medium-latest, mistral-small-latest,
     #                 open-mixtral-8x22b, open-mixtral-8x7b, open-mistral-7b
     # Cerebras models: llama3.1-70b, llama3.1-8b
     # Ollama models: llama3.2, llama3.1, llama3, mistral, mixtral, phi3, gemma2, qwen2.5
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "gpt-6-luna"
 
     # Temperature for response creativity (0.0 - 1.0)
     llm_temperature: float = 0.7
@@ -214,7 +211,7 @@ class KwamiVoiceConfig:
     # Provider: openai, elevenlabs, cartesia, deepgram, google
     tts_provider: str = "openai"
 
-    # OpenAI models: tts-1, tts-1-hd, gpt-4o-mini-tts
+    # OpenAI models: none after 2027-01-06 (factories/tts.py speaks them with Cartesia)
     # ElevenLabs models: eleven_turbo_v2_5, eleven_turbo_v2, eleven_multilingual_v2,
     #                    eleven_monolingual_v1, eleven_flash_v2_5, eleven_flash_v2
     # Cartesia models: sonic-2, sonic-english, sonic-multilingual
@@ -238,6 +235,10 @@ class KwamiVoiceConfig:
     # pitch, diction, attitude. The same text a character uses on Gemini Live
     # (`realtime_style`); here it goes to the TTS, not the LLM.
     tts_style: str = ""
+
+    # The provider's fine settings for the voice (`factories/voice_tuning.py`).
+    # Empty: the voice as its provider made it.
+    tts_tuning: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def active_style(self) -> str:
@@ -274,10 +275,9 @@ class KwamiVoiceConfig:
     # Provider: openai, google
     realtime_provider: str = "openai"
 
-    # OpenAI models: gpt-4o-realtime-preview, gpt-4o-realtime-preview-2024-10-01,
-    #                gpt-4o-realtime-preview-2024-12-17
+    # OpenAI models: gpt-realtime-2.1, gpt-realtime-2.1-mini, gpt-realtime-1.5
     # Google models: gemini-3.8-live, gemini-3.1-flash-live-preview
-    realtime_model: str = "gpt-4o-realtime-preview"
+    realtime_model: str = "gpt-realtime-2.1"
 
     # Realtime voice (provider-specific)
     # OpenAI: alloy, ash, ballad, coral, echo, sage, shimmer, verse
@@ -316,9 +316,12 @@ class KwamiVoiceConfig:
     # LiveKit's multilingual end-of-turn "model", plain "vad" silence, or "stt".
     turn_detector: Literal["model", "vad", "stt"] = "model"
 
-    # Silence before the turn may end; learned upwards from the minimum.
-    min_endpointing_delay: float = 0.8
-    max_endpointing_delay: float = 4.0
+    # Silence before the turn may end; learned upwards from the minimum. The turn detector
+    # and `runtime/turn_gate.py` keep an unfinished sentence open, so neither end has to:
+    # 0.8 s cost every answer 0.3 s, and 4 s left 1 turn in 10 waiting about 2.5 s (real
+    # calls, December 2026).
+    min_endpointing_delay: float = 0.5
+    max_endpointing_delay: float = 2.5
 
     # Whether the user can cut the agent off, and how much speech it takes.
     allow_interruptions: bool = True
@@ -400,7 +403,7 @@ def get_preset_config(preset: str) -> KwamiVoiceConfig:
             stt_provider="deepgram",
             stt_model="nova-3",
             llm_provider="groq",
-            llm_model="llama-3.1-8b-instant",
+            llm_model="openai/gpt-oss-20b",
             llm_temperature=0.7,
             tts_provider="openai",
             tts_model="tts-1",
@@ -410,7 +413,7 @@ def get_preset_config(preset: str) -> KwamiVoiceConfig:
             stt_provider="deepgram",
             stt_model="nova-2",
             llm_provider="openai",
-            llm_model="gpt-4o-mini",
+            llm_model="gpt-6-luna",
             llm_temperature=0.7,
             tts_provider="openai",
             tts_model="tts-1",
@@ -420,7 +423,7 @@ def get_preset_config(preset: str) -> KwamiVoiceConfig:
             stt_provider="deepgram",
             stt_model="nova-3",
             llm_provider="openai",
-            llm_model="gpt-4o",
+            llm_model="gpt-6-luna",
             llm_temperature=0.7,
             tts_provider="elevenlabs",
             tts_model="eleven_turbo_v2_5",
@@ -431,7 +434,7 @@ def get_preset_config(preset: str) -> KwamiVoiceConfig:
             stt_model="nova-2",
             stt_language="multi",
             llm_provider="openai",
-            llm_model="gpt-4o",
+            llm_model="gpt-6-luna",
             llm_temperature=0.7,
             tts_provider="openai",
             tts_model="tts-1",
@@ -440,7 +443,7 @@ def get_preset_config(preset: str) -> KwamiVoiceConfig:
         "realtime": KwamiVoiceConfig(
             pipeline_type="realtime",
             realtime_provider="openai",
-            realtime_model="gpt-4o-realtime-preview",
+            realtime_model="gpt-realtime-2.1",
             realtime_voice="alloy",
         ),
     }

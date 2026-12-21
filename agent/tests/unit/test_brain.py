@@ -256,7 +256,7 @@ async def test_the_council_compares_and_the_chair_answers(tmp_path: Path) -> Non
     )
     await _finish(bridge)
     assert task.council is True
-    assert set(task.models) == {"Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.5 Flash"}
+    assert set(task.models) == {"Claude Sonnet 5.5", "Claude Opus 5.5", "Gemini 3.6 Flash"}
     # Three members plus the chair's synthesis (Opus).
     assert task.result == "respuesta de claude-opus"
     assert task.cost_usd == pytest.approx(0.04)
@@ -335,7 +335,7 @@ async def test_split_tasks_send_each_part_to_its_model(tmp_path: Path, monkeypat
     await _finish(bridge)
 
     assert [s["model"] for s in task.steps] == [
-        "Gemini 3.5 Flash",  # quick web lookup: Gemini is the efficient one
+        "Gemini 3.6 Flash",  # quick web lookup: Gemini is the efficient one
         "Claude Opus 5.5",  # reasoning is Opus's, normal or hard
         "Claude Opus 5.5",  # the decision
     ]

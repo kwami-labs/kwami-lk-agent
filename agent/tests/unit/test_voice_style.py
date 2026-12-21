@@ -91,13 +91,13 @@ def test_a_switch_to_standard_carries_its_own_engines() -> None:
             "sttProvider": "gemini",
             "stt_language": "es",
             "llmProvider": "google",
-            "llmModel": "gemini-3.5-flash",
+            "llmModel": "gemini-3.6-flash",
             "ttsProvider": "gemini",
             "ttsVoice": "Charon",
             "ttsStyle": STYLE,
         },
     )
-    assert voice.stt_provider == "gemini" and voice.llm_model == "gemini-3.5-flash"
+    assert voice.stt_provider == "gemini" and voice.llm_model == "gemini-3.6-flash"
     assert (voice.tts_provider, voice.tts_voice, voice.tts_style) == ("gemini", "Charon", STYLE)
     assert "stt_model" not in changed  # absent fields are left alone
 

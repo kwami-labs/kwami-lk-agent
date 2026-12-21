@@ -39,7 +39,7 @@ OUT = {"status": "rejected", "type": "five_hour", "resetsAt": LATER, "seenAt": L
 
 OPUS = BrainModel("opus", "anthropic", "claude-opus-5-5", "expert", "Opus")
 HAIKU = BrainModel("haiku", "anthropic", "claude-haiku-5-5", "fast", "Haiku")
-GEMINI = BrainModel("gemini", "google", "gemini-3.5-flash", "search", "Gemini")
+GEMINI = BrainModel("gemini", "google", "gemini-3.6-flash", "search", "Gemini")
 
 
 # -- the plan ------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 """Kwami Agent - Dynamic AI agent configured by the Kwami frontend library."""
 
 import asyncio
+from collections.abc import Coroutine
 from datetime import datetime
 from typing import Any
 
@@ -34,7 +35,8 @@ from .domain.tool_gating import (
 from .memory import KwamiMemory
 from .memory.gate import stated_name
 from .runtime.container import room_from_context
-from .runtime.turn_gate import TurnGate, sounds_unfinished
+from .runtime.stt_gate import SttGate
+from .runtime.turn_gate import TurnGate, is_noise, sounds_unfinished
 from .settings import get_settings
 from .tools import (
     AgentToolsMixin,
@@ -56,11 +58,33 @@ MAX_SCRAP_WORDS = 3
 logger = get_logger("agent")
 
 
+#: The room connects a moment after the agent enters; reports are retried until then.
+REPORT_ATTEMPTS = 10
+REPORT_RETRY_SECONDS = 0.5
+
+
 def _tool_name(tool: Any) -> str:
     """The registered name of a function tool, or "" if it has none."""
     info = getattr(tool, "info", None)
     name = getattr(info, "name", None) if info is not None else None
     return name if isinstance(name, str) else ""
+
+
+#: What the voice is told when the user cut its last reply off. The framework keeps only
+#: the words that were heard, with nothing to say they stop mid-sentence, so the next
+#: reply started the explanation over from the top.
+INTERRUPTED_NOTE = (
+    "The user cut your last reply off where it stops. Do not repeat what you said: "
+    "answer what they say now; if they ask you to go on, pick up from there."
+)
+
+
+def was_cut_off(turn_ctx: Any) -> bool:
+    """Whether the last thing said in this context is a reply the user interrupted."""
+    for item in reversed(list(getattr(turn_ctx, "items", None) or [])):
+        if getattr(item, "type", None) == "message":
+            return item.role == "assistant" and bool(getattr(item, "interrupted", False))
+    return False
 
 
 class KwamiAgent(
@@ -138,6 +162,8 @@ class KwamiAgent(
         # Strong references to fire-and-forget tasks. The event loop only holds
         # a weak reference, so a bare create_task can be collected mid-flight.
         self._background_tasks: set[asyncio.Task] = set()
+        # Each stage's last error from the chosen provider (runtime/voice_report.py).
+        self.stage_errors: dict[str, Any] = {}
         # Tools the answer to the current user turn called: a turn that sent the
         # assistant on an errand is kept out of the memory graph (memory/gate.py).
         self._turn_tools: list[str] = []
@@ -392,6 +418,67 @@ class KwamiAgent(
             logger.warning("Could not publish the tool inventory", exc_info=True)
             return False
 
+    async def publish_voice_status(self) -> bool:
+        """Tell the app what this call hears, thinks and speaks with right now.
+
+        The panel shows it beside what the user chose, so a backup standing in
+        is seen, not guessed. Never raises.
+        """
+        from .adapters.publisher import LiveKitRoomPublisher
+        from .runtime.voice_report import voice_report
+
+        try:
+            payload = voice_report(self)
+            return await LiveKitRoomPublisher(room_from_context(None, self.room)).publish(payload)
+        except Exception:
+            logger.warning("Could not publish the voice status", exc_info=True)
+            return False
+
+    async def _publish_reports(
+        self, *, attempts: int = REPORT_ATTEMPTS, delay: float = REPORT_RETRY_SECONDS
+    ) -> bool:
+        """Send the tool inventory and the voice status, again until the room is up.
+
+        The agent enters a moment before the room connects, and reports sent
+        then are dropped: only a later reconfiguration re-sent them, so a call
+        without one left the app's panels empty.
+        """
+        for attempt in range(attempts):
+            if attempt:
+                await asyncio.sleep(delay)
+            if self._superseded():
+                return False
+            if await self.publish_tool_inventory() and await self.publish_voice_status():
+                return True
+        logger.warning("The tool inventory never reached the app: no room to publish to")
+        return False
+
+    def _watch_backups(self) -> None:
+        """A stage moving to a backup, or back, reaches the panel at once."""
+        for stage, members in (
+            ("stt", "_stt_instances"),
+            ("llm", "_llm_instances"),
+            ("tts", "_tts_instances"),
+        ):
+            chain = getattr(getattr(self, stage, None), members, None)
+            if not chain:
+                continue
+            getattr(self, stage).on(f"{stage}_availability_changed", self._on_backup_changed)
+
+            def keep_error(event: Any, stage: str = stage) -> None:
+                self.stage_errors[stage] = getattr(event, "error", None)
+
+            chain[0].on("error", keep_error)
+
+    def _on_backup_changed(self, _event: Any) -> None:
+        if not self._superseded():
+            self._in_background(self.publish_voice_status())
+
+    def _in_background(self, work: Coroutine[Any, Any, Any]) -> None:
+        task = asyncio.create_task(work)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
     def _registered_client_tool_names(self) -> set[str]:
         """Names of the client-side tools currently registered on this agent."""
         manager = getattr(self, "client_tools", None)
@@ -436,6 +523,20 @@ class KwamiAgent(
         except Exception:
             logger.exception("Failed to inject memory context")
 
+    def stt_node(self, audio: Any, model_settings: Any) -> Any:
+        """The default ear, sent only the audio around speech (runtime/stt_gate.py).
+
+        With the "stt" turn detector the service ends the turn itself, from the silence it
+        hears: without it the turn would never end, so there the gate stays open.
+        """
+        gate = SttGate(
+            lambda: (
+                self.session.user_state == "speaking"
+                or self.kwami_config.voice.turn_detector == "stt"
+            )
+        )
+        return Agent.default.stt_node(self, gate.filter(audio), model_settings)
+
     async def on_enter(self) -> None:
         """Called when the agent joins the room.
 
@@ -478,7 +579,8 @@ class KwamiAgent(
             await self.refresh_brain_gating()
         except Exception:
             logger.warning("Could not re-gate the search tools on entry", exc_info=True)
-        await self.publish_tool_inventory()
+        self._watch_backups()
+        self._in_background(self._publish_reports())
 
         logger.info(
             "Kwami agent '%s' (%s) entered room successfully",
@@ -744,6 +846,10 @@ class KwamiAgent(
             if whole != content:
                 new_message.content = [whole]
                 content = whole
+        if content and is_noise(content):
+            raise StopResponse()
+        if was_cut_off(turn_ctx):
+            turn_ctx.add_message(role="system", content=INTERRUPTED_NOTE)
         if content:
             await self._buffer_for_memory(content)
 
@@ -785,6 +891,8 @@ class KwamiAgent(
 
     def _answer_held_turn(self, content: str) -> None:
         """The user stayed quiet after a turn that sounded unfinished: answer it as it is."""
+        if is_noise(content):
+            return
         task = asyncio.create_task(self._buffer_for_memory(content))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)

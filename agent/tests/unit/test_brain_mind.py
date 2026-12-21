@@ -37,7 +37,7 @@ from src.brain.router import (
     should_convene,
     usable,
 )
-from src.brain.user_keys import load_user_keys
+from src.brain.user_keys import load_user_keys, read_user_keys
 from src.brain.worker import THINK_SLOTS, Worker
 from src.domain import KwamiConfig
 from src.domain.prompt import BRIDGE_GUIDANCE, RELAY_GUIDANCE, build_system_prompt
@@ -1037,6 +1037,18 @@ async def test_a_chat_provider_that_refuses_says_so(
     assert not answer.ok and answer.rate_limited is limited
 
 
+@pytest.mark.parametrize(("error", "status"), [("RateLimitError", 429), ("APIStatusError", 402)])
+async def test_a_chat_provider_with_no_money_says_so(
+    fake_openai: type[FakeOpenAI], error: str, status: int
+) -> None:
+    import openai
+
+    response = httpx.Response(status, request=httpx.Request("POST", "https://x.test"))
+    fake_openai.error = getattr(openai, error)("insufficient_quota", response=response, body=None)
+    answer = await run_compatible("mistral", "k", "l", "m", BrainRequest("T", "S"))
+    assert answer.out_of_credit and "Mistral no tiene saldo" in answer.text
+
+
 async def test_a_chat_provider_that_breaks_says_so(fake_openai: type[FakeOpenAI]) -> None:
     import openai
 
@@ -1656,3 +1668,93 @@ async def test_without_a_publisher_the_change_still_applies(tmp_path: Path) -> N
     bridge.publisher = None
     await bridge.set_instructions("brain", "Breve.")
     assert bridge.config.instructions == "Breve."
+
+
+# -- an account with no money, and keys changed mid-call ------------------------------
+
+
+def test_an_account_with_no_money_rests_what_runs_on_its_key(tmp_path: Path) -> None:
+    bridge = _bridge(tmp_path, {})
+    spent = BrainModel("haiku-key", "anthropic", "claude-haiku-5-5", "fast", access="api")
+    auto = BrainModel("sonnet", "anthropic", "claude-sonnet-5-5", "standard")
+    plan = BrainModel("opus-plan", "anthropic", "claude-opus-5-5", "expert", access="account")
+    gpt = BrainModel("gpt", "openai", "gpt-5.2", "standard")
+    bridge.config.models = [spent, auto, plan, gpt]
+    answer = BrainAnswer(
+        "Tu cuenta de Anthropic no tiene saldo.", "", "", ok=False, out_of_credit=True
+    )
+
+    bridge._keys[ACCOUNT_MARK] = "1"
+    bridge._rest_after(spent, answer)
+    # With the plan there, "auto" Claude goes on the plan, not the key: it stays.
+    assert bridge._resting_ids() == {"haiku-key"}
+
+    bridge._keys.pop(ACCOUNT_MARK)
+    bridge._rest_after(spent, answer)
+    assert bridge._resting_ids() == {"haiku-key", "sonnet"}
+
+
+async def test_keys_changed_in_the_app_count_mid_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now: dict[str, Any] = {"keys": {"OPENAI_API_KEY": "o"}}
+
+    async def read(store: Any, user_id: str, secret: str, *_: Any) -> Any:
+        return now["keys"]
+
+    monkeypatch.setattr(bridge_module, "read_user_keys", read)
+    bridge = _bridge(tmp_path, {"GOOGLE_API_KEY": "ours"})
+    bridge._keys_store = object()  # type: ignore[assignment]
+    bridge._keys_owner = USER
+    bridge._keys.update({"DEEPSEEK_API_KEY": "spent", ACCOUNT_MARK: "1"})
+    voice = bridge.voice_keys
+    published: list[Any] = []
+
+    async def publish() -> None:
+        published.append(1)
+
+    monkeypatch.setattr(bridge, "publish_status", publish)
+
+    assert await bridge.refresh_user_keys() is True
+    assert "DEEPSEEK_API_KEY" not in bridge._keys
+    assert bridge._keys["OPENAI_API_KEY"] == "o" and bridge._keys["GOOGLE_API_KEY"] == "ours"
+    assert bridge._keys[ACCOUNT_MARK] == "1"
+    # The voice builds on this very dict: it sees the change too.
+    assert bridge.voice_keys is voice and voice == {"OPENAI_API_KEY": "o"}
+    assert published == [1]
+    # Nothing new: nothing published.
+    assert await bridge.refresh_user_keys() is False
+    # A read that failed is not "every key removed".
+    now["keys"] = None
+    assert await bridge.refresh_user_keys() is False
+    assert bridge._keys["OPENAI_API_KEY"] == "o"
+
+
+async def test_keys_are_not_re_read_for_someone_else(tmp_path: Path) -> None:
+    bridge = _bridge(tmp_path, {})
+    assert await bridge.refresh_user_keys() is False  # no store
+    bridge._keys_store = object()  # type: ignore[assignment]
+    bridge._keys_owner = "someone else"
+    assert await bridge.refresh_user_keys() is False
+
+
+async def test_keys_that_change_hands_while_read_are_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = _bridge(tmp_path, {})
+    bridge._keys_store = object()  # type: ignore[assignment]
+    bridge._keys_owner = USER
+
+    async def read(store: Any, user_id: str, secret: str, *_: Any) -> Any:
+        bridge.user_id = "22222222-2222-2222-2222-222222222222"
+        return {"OPENAI_API_KEY": "o"}
+
+    monkeypatch.setattr(bridge_module, "read_user_keys", read)
+    assert await bridge.refresh_user_keys() is False
+    assert "OPENAI_API_KEY" not in bridge._keys
+
+
+async def test_a_failed_read_of_the_keys_is_none() -> None:
+    good = Fernet.generate_key().decode()
+    assert await read_user_keys(KeyStore(None), USER, good) is None  # type: ignore[arg-type]
+    assert await read_user_keys(KeyStore([]), USER, good) == {}  # type: ignore[arg-type]

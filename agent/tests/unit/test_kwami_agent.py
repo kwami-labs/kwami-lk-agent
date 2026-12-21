@@ -1151,3 +1151,35 @@ async def test_the_current_agent_is_not_superseded_by_itself() -> None:
     await agent.on_enter()
 
     assert len(agent._fake_session.replies) == 1
+
+
+async def _heard(agent: Any, monkeypatch, frames: int) -> int:
+    """How many of `frames` silent 10 ms frames reach the STT."""
+    from livekit import rtc
+    from livekit.agents import Agent
+
+    monkeypatch.setattr(Agent.default, "stt_node", lambda agent, audio, settings: audio)
+
+    async def silence():
+        for _ in range(frames):
+            yield rtc.AudioFrame(bytes(320), 16_000, 1, 160)
+
+    return len([frame async for frame in agent.stt_node(silence(), None)])
+
+
+async def test_the_ear_only_hears_audio_around_speech(monkeypatch) -> None:
+    agent = agent_with()
+    agent._fake_session = SimpleNamespace(user_state="listening")
+    assert await _heard(agent, monkeypatch, 300) == 0
+
+    agent._fake_session.user_state = "speaking"
+    assert await _heard(agent, monkeypatch, 300) == 300
+
+
+async def test_an_ear_that_ends_the_turn_itself_hears_the_silence(monkeypatch) -> None:
+    config = KwamiConfig()
+    config.voice.turn_detector = "stt"
+    agent = agent_with(config=config)
+    agent._fake_session = SimpleNamespace(user_state="listening")
+
+    assert await _heard(agent, monkeypatch, 300) == 300

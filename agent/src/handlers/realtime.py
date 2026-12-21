@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..domain import clone_config, number, text
 from ..domain.pipelines import HYBRID_PIPELINE, PIPELINES, REALTIME_PIPELINE, STANDARD_PIPELINE
+from ..factories.voice_tuning import parse_tuning
 from ..utils.logging import get_logger
 from ..utils.provider import strip_model_prefix
 
@@ -225,6 +226,11 @@ def apply_standard_fields(voice_config: Any, config: dict[str, Any]) -> set[str]
                     setattr(voice_config, field_name, value)
                     changed.add(field_name)
                 break
+    if "tts_tuning" in config:
+        tuning = parse_tuning(config["tts_tuning"])
+        if tuning != voice_config.tts_tuning:
+            voice_config.tts_tuning = tuning
+            changed.add("tts_tuning")
     return changed
 
 
@@ -281,7 +287,7 @@ def apply_live_realtime_options(agent: Any, changed: set[str]) -> bool:
     return True
 
 
-def _rebuild(
+def rebuild_agent(
     session: AgentSession,
     state: SessionState,
     agent: Any,
@@ -314,7 +320,11 @@ async def update_realtime(
     voice_config = replace(agent.kwami_config.voice)
     changed = apply_realtime_fields(voice_config, config)
     if voice_config.pipeline_type == HYBRID_PIPELINE:
-        changed |= {f for f in apply_standard_fields(voice_config, config) if f.startswith("tts_")}
+        changed |= {
+            f
+            for f in apply_standard_fields(voice_config, config)
+            if f.startswith("tts_") or f == "stt_language"
+        }
 
     if not changed:
         logger.debug("Realtime update carried no changes")
@@ -341,7 +351,7 @@ async def update_realtime(
         voice_config.realtime_voice,
         sorted(changed),
     )
-    _rebuild(session, state, agent, voice_config, vad, create_agent_fn)
+    rebuild_agent(session, state, agent, voice_config, vad, create_agent_fn)
 
 
 async def switch_pipeline(
@@ -366,4 +376,4 @@ async def switch_pipeline(
     apply_standard_fields(voice_config, config)
 
     logger.info("Switching pipeline: %s -> %s", agent.kwami_config.voice.pipeline_type, target)
-    _rebuild(session, state, agent, voice_config, vad, create_agent_fn)
+    rebuild_agent(session, state, agent, voice_config, vad, create_agent_fn)

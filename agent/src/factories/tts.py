@@ -9,6 +9,8 @@ Provides comprehensive TTS creation with:
 """
 
 import re
+from dataclasses import replace
+from typing import Any
 
 from livekit.agents import NOT_GIVEN, inference
 from livekit.plugins import cartesia, deepgram, elevenlabs, openai
@@ -25,9 +27,11 @@ from ..constants import (
     resolve_realtime_voice,
 )
 from ..domain import KwamiVoiceConfig
+from ..domain.models import current_model
 from ..settings import get_settings
 from ..utils.logging import get_logger
 from ..utils.provider import strip_model_prefix
+from .availability import LIVEKIT_INFERENCE, _met
 from .optional import optional_plugin
 
 logger = get_logger("tts")
@@ -138,22 +142,24 @@ def create_tts(config: KwamiVoiceConfig):
 
 
 def _fallback_to_openai_tts(config: KwamiVoiceConfig, attempted_provider: str):
-    """Serve OpenAI TTS and record that the configured provider is not in use.
+    """Speak with a working voice and record that the configured provider is not in use.
 
     The config must be corrected, not just logged: `_update_tts_options` in the
     config handler re-detects the provider to validate incoming voice changes,
-    so leaving `tts_provider` reading "elevenlabs" while an OpenAI client is
+    so leaving `tts_provider` reading "elevenlabs" while another client is
     actually running made every later voice update validate against the wrong
     provider's voice list.
     """
-    if attempted_provider != TTSProviders.OPENAI:
+    instance = _create_openai_tts(config)
+    if config.tts_provider == attempted_provider:
         config.tts_provider = TTSProviders.OPENAI
-        logger.warning(
-            "TTS provider recorded as OpenAI after '%s' could not be created; "
-            "voice validation now follows OpenAI's voice list.",
-            attempted_provider,
-        )
-    return _create_openai_tts(config)
+    logger.warning(
+        "TTS provider recorded as %s after '%s' could not be created; "
+        "voice validation now follows its voice list.",
+        config.tts_provider,
+        attempted_provider,
+    )
+    return instance
 
 
 # =============================================================================
@@ -161,8 +167,50 @@ def _fallback_to_openai_tts(config: KwamiVoiceConfig, attempted_provider: str):
 # =============================================================================
 
 
+#: OpenAI's female voices; the rest are male or neutral.
+OPENAI_FEMALE_VOICES = frozenset({"coral", "nova", "sage", "shimmer", "marin"})
+
+
+def _inference_available() -> bool:
+    return _met((LIVEKIT_INFERENCE,), get_settings().provider_keys)
+
+
+def _has_cartesia_key(config: KwamiVoiceConfig) -> bool:
+    names = EnvVars.CARTESIA
+    return bool(config.key_for(*names)) or any(map(get_settings().has_provider_key, names))
+
+
 def _create_openai_tts(config: KwamiVoiceConfig):
-    """Create OpenAI TTS with voice and model validation."""
+    """An OpenAI voice, spoken by a Cartesia one of the same register.
+
+    OpenAI shuts down its whole speech endpoint on 2027-01-06 and names no model that
+    endpoint takes instead (developers.openai.com/api/docs/deprecations, read 2026-12-18).
+    The config is corrected to what speaks, so the panel shows it and later voice changes
+    are checked against the right list. Only a worker with neither a Cartesia key nor
+    LiveKit Inference still asks OpenAI, for as long as it answers.
+    """
+    if _has_cartesia_key(config) or _inference_available():
+        from .fallback import is_female_voice  # It imports this module.
+
+        voice = (config.tts_voice or OpenAIVoices.DEFAULT).strip()
+        female = voice.lower() in OPENAI_FEMALE_VOICES or is_female_voice(voice)
+        spoken = replace(
+            config,
+            tts_provider=TTSProviders.CARTESIA,
+            tts_model="sonic-3",
+            tts_voice=CartesiaVoices.BRITISH_LADY if female else CartesiaVoices.BRITISH_NARRATOR,
+        )
+        try:
+            instance = _create_cartesia_tts(spoken)
+        except Exception:
+            logger.exception("Could not build the Cartesia voice that replaces OpenAI's")
+        else:
+            logger.info("OpenAI's voices are retired; speaking with a Cartesia one instead")
+            config.tts_provider = spoken.tts_provider
+            config.tts_model = spoken.tts_model
+            config.tts_voice = spoken.tts_voice
+            return instance
+
     voice = config.tts_voice or OpenAIVoices.DEFAULT
     model = strip_model_prefix(config.tts_model or "", "openai") or OpenAIModels.TTS_1
 
@@ -196,19 +244,90 @@ def _create_openai_tts(config: KwamiVoiceConfig):
     )
 
 
+#: The speaking rates each engine takes; one left out has none to set (Gemini follows its
+#: direction, Rime has no rate we can send). The app's slider has the same table
+#: (kwami-app, src/lib/voiceCatalog.ts).
+SPEED_RANGES: dict[str, tuple[float, float]] = {
+    "openai": (0.25, 4.0),
+    "cartesia": (0.6, 2.0),
+    "elevenlabs": (0.8, 1.2),
+    "deepgram": (0.7, 1.5),
+    "google": (0.25, 2.0),
+}
+
+#: Deepgram refuses the whole request when it gets a rate for any other voice.
+_DEEPGRAM_SPEED_VOICE = re.compile(r"^aura-2-[a-z]+-(en|es)$")
+
+
+def voice_options(config: KwamiVoiceConfig) -> dict[str, Any]:
+    """`tts_speed` and `tts_tuning` as the options their engine takes, built and live.
+
+    Empty when the engine has no speaking rate. LiveKit's own voices, the default one
+    included, were built without it, so the slider moved and nothing changed.
+    """
+    provider = config.tts_provider.lower()
+    if provider not in SPEED_RANGES:
+        return {}
+    low, high = SPEED_RANGES[provider]
+    rate = min(max(float(config.tts_speed or 1.0), low), high)
+    tuning = config.tts_tuning.get(provider, {})
+    if provider == TTSProviders.GOOGLE:
+        return {"speaking_rate": rate}
+    if provider == TTSProviders.CARTESIA and (
+        is_livekit_voice(config.tts_voice)
+        or (not _has_cartesia_key(config) and _inference_available())
+    ):
+        return {"extra_kwargs": {"speed": rate, **tuning}}
+    if provider == TTSProviders.DEEPGRAM:
+        return {"speed": rate} if _DEEPGRAM_SPEED_VOICE.match(config.tts_voice or "") else {}
+    if provider == TTSProviders.ELEVENLABS:
+        if not elevenlabs_key(config, config.tts_voice):
+            return {}  # Served by LiveKit Inference, which takes none of it.
+        # The plugin takes the rate only with these two: ElevenLabs' own defaults.
+        settings = {"stability": 0.5, "similarity_boost": 0.75, **tuning, "speed": rate}
+        return {"voice_settings": elevenlabs.VoiceSettings(**settings)}
+    return {"speed": rate, **tuning}
+
+
+def _built_options(config: KwamiVoiceConfig) -> dict[str, Any]:
+    """`voice_options` at build time: nothing when nothing was set, so a voice keeps its own."""
+    untouched = float(config.tts_speed or 1.0) == 1.0 and not config.tts_tuning.get(
+        config.tts_provider.lower()
+    )
+    return {} if untouched else voice_options(config)
+
+
 def session_language(config: KwamiVoiceConfig) -> str:
     """The session's language as a bare code ("es-ES" -> "es"), or "" for multi."""
     language = (config.stt_language or "").split("-")[0].lower()
     return "" if language == "multi" else language
 
 
-def elevenlabs_key(config: KwamiVoiceConfig | None = None) -> str:
-    """The user's ElevenLabs key, else ours under either spelling, else ""."""
-    own = config.key_for(*EnvVars.ELEVENLABS).get("api_key") if config is not None else None
-    if own:
-        return own
+#: Voices designed for the characters (the app's `voicePersonas.ts`). They live in this
+#: deployment's ElevenLabs account, so a user's own key cannot speak them.
+DESIGNED_ELEVENLABS_VOICES = frozenset(
+    {
+        "hJ8c5S51sAyQqz7QaCFy",  # Cine
+        "gPMMGH6RuQIzTEF7tPvh",  # Grave
+        "qSukQ8DWG391NxzhQB8J",  # Sobrio
+        "TPiookPUZQ1R0cC2Enwe",  # Claro
+        "WHOJDqzCafRk2dAUIxxB",  # Británico
+        "tjU8IXOtwi9SR61U8hgY",  # Seco
+        "7DhuphZTKDjiMKbUjawV",  # Irlandesa
+        "r38nWKEfEkdcb3l6HqyC",  # Serena
+    }
+)
+
+
+def elevenlabs_key(config: KwamiVoiceConfig | None = None, voice: str = "") -> str:
+    """The user's ElevenLabs key, else ours under either spelling, else "".
+
+    Ours first for a `voice` that only our account has.
+    """
+    own = config.key_for(*EnvVars.ELEVENLABS).get("api_key", "") if config is not None else ""
     keys = get_settings().provider_keys
-    return next((keys[name] for name in EnvVars.ELEVENLABS if keys.get(name)), "")
+    ours = next((keys[name] for name in EnvVars.ELEVENLABS if keys.get(name)), "")
+    return (ours or own) if voice in DESIGNED_ELEVENLABS_VOICES else (own or ours)
 
 
 def _create_elevenlabs_tts(config: KwamiVoiceConfig):
@@ -242,10 +361,16 @@ def _create_elevenlabs_tts(config: KwamiVoiceConfig):
     # Models without language enforcement ignore it.
     language = session_language(config) or NOT_GIVEN
 
-    api_key = elevenlabs_key(config)
+    api_key = elevenlabs_key(config, voice_id)
     if api_key:
         logger.info("🔊 Using the ElevenLabs plugin: %s:%s", model, voice_id)
-        return elevenlabs.TTS(voice_id=voice_id, model=model, api_key=api_key, language=language)
+        return elevenlabs.TTS(
+            voice_id=voice_id,
+            model=model,
+            api_key=api_key,
+            language=language,
+            **_built_options(config),
+        )
 
     # Format: "elevenlabs/model:voice_id"
     model_string = f"elevenlabs/{model}"
@@ -292,6 +417,8 @@ def _create_cartesia_tts(config: KwamiVoiceConfig):
         voice = CartesiaVoices.NAME_MAP[voice.lower()]
 
     livekit_voice = is_livekit_voice(voice)
+    # Inference also serves Cartesia's library voices, for a worker with no Cartesia key.
+    through_livekit = livekit_voice or (not _has_cartesia_key(config) and _inference_available())
     # A LiveKit voice is designed on Sonic 3.5; one saved without a model speaks there.
     default_model = LIVEKIT_VOICE_MODEL if livekit_voice else "sonic-3"
     model = strip_model_prefix(config.tts_model or "", "cartesia")
@@ -307,13 +434,14 @@ def _create_cartesia_tts(config: KwamiVoiceConfig):
     # Voices designed in LiveKit carry a "v_" id, not a Cartesia UUID. The direct
     # plugin rejects them ("voice ID must be a valid UUID"), so route them through
     # LiveKit Inference, the way Rime and the ElevenLabs fallback already do.
-    if livekit_voice:
+    if through_livekit:
         voice = voice.strip()
         logger.info("🔊 Using LiveKit Inference for Cartesia: cartesia/%s:%s", model, voice)
         return inference.TTS(
             model=f"cartesia/{model}",
             voice=voice,
             language=language or NOT_GIVEN,
+            **_built_options(config),
         )
 
     # The direct Cartesia plugin takes UUID voice IDs only.
@@ -329,7 +457,7 @@ def _create_cartesia_tts(config: KwamiVoiceConfig):
         **config.key_for("CARTESIA_API_KEY"),
         model=model,
         voice=voice,
-        speed=float(config.tts_speed or 1.0),
+        **_built_options(config),
         encoding="pcm_s16le",
         # The plugin's own default when there is no single language to pin.
         language=language or "en",
@@ -347,7 +475,9 @@ def _create_deepgram_tts(config: KwamiVoiceConfig):
     # An Aura 2 voice is a whole model id, and what the user picked last: the
     # family in `tts_model` ("aura-2") does not say which of them to speak with.
     if _DEEPGRAM_TTS_MODEL.match(voice):
-        return deepgram.TTS(model=voice, **config.key_for("DEEPGRAM_API_KEY"))
+        return deepgram.TTS(
+            model=voice, **_built_options(config), **config.key_for("DEEPGRAM_API_KEY")
+        )
 
     if voice not in DeepgramVoices.ALL:
         logger.warning(
@@ -392,7 +522,7 @@ def _create_google_tts(config: KwamiVoiceConfig):
     )
 
 
-DEFAULT_GEMINI_TTS_MODEL = "gemini-3.1-flash-tts-preview"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Charon"
 
 
@@ -427,7 +557,7 @@ def _create_gemini_tts(config: KwamiVoiceConfig):
         return _create_openai_tts(config)
 
     instructions = gemini_tts_instructions(config.tts_style)
-    model = strip_model_prefix(config.tts_model or "", "gemini")
+    model = current_model("google", strip_model_prefix(config.tts_model or "", "gemini"))
     # Only a Gemini model: the config default is OpenAI's "tts-1", which would
     # otherwise ride along into a Gemini request and 404.
     if not model.startswith("gemini-"):
